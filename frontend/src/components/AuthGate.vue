@@ -53,7 +53,7 @@ async function handleSubmit(): Promise<void> {
           "
           @click="mode = 'login'"
         >
-          登录账号
+          登录
         </button>
         <button
           type="button"
@@ -65,7 +65,7 @@ async function handleSubmit(): Promise<void> {
           "
           @click="mode = 'register'"
         >
-          注册新账号
+          注册
         </button>
       </div>
 
@@ -111,7 +111,7 @@ async function handleSubmit(): Promise<void> {
           class="h-10 w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm shadow-xs inline-flex items-center justify-center gap-2 transition cursor-pointer"
         >
           <Loader2 v-if="store.isBusy" class="w-4 h-4 animate-spin" />
-          <span>{{ mode === "login" ? "进入工作台" : "创建账号并进入" }}</span>
+          <span>{{ mode === "login" ? "登录" : "注册并登录" }}</span>
         </button>
       </form>
 
@@ -120,7 +120,7 @@ async function handleSubmit(): Promise<void> {
           <div class="w-full border-t border-slate-200"></div>
         </div>
         <div class="relative flex justify-center text-xs">
-          <span class="bg-white px-3 text-slate-400">或免后端快速预览</span>
+          <span class="bg-white px-3 text-slate-400">或 快速预览</span>
         </div>
       </div>
 
@@ -130,7 +130,7 @@ async function handleSubmit(): Promise<void> {
         @click="store.enterDemoMode()"
       >
         <Sparkles class="w-4 h-4 text-indigo-600" />
-        <span>体验离线演示工作台</span>
+        <span>体验离线演示</span>
       </button>
     </div>
   </div>
