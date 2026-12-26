@@ -1,13 +1,17 @@
 """Register-before-snapshot SSE streaming and progress event helpers for analysis tasks."""
 
 import asyncio
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
 from app.agent import state as agent_state
+from app.agent.followup import GroundedFollowupRunner
 from app.domain.analysis import AnalysisTaskRecord, TaskProgressEvent, TaskStatus
-from app.domain.errors import ResourceNotFoundError
+from app.domain.errors import ResourceNotFoundError, ValidationFailedError
+from app.domain.ports import AnalyticsReader
 from app.infra.db.task_repo import TaskRepository
 from app.infra.redis.pubsub import EventBroadcaster
 
@@ -17,6 +21,10 @@ TERMINAL_STATUSES = DONE_STATUSES | {
     TaskStatus.CANCELLED,
     TaskStatus.FAILED,
 }
+
+
+def goal_digest(goal: str) -> str:
+    return hashlib.sha256(" ".join(goal.strip().lower().split()).encode()).hexdigest()[:32]
 
 
 async def emit_task_progress(
@@ -71,3 +79,67 @@ async def stream_task_sse(
                 if cur is None:
                     return
                 yield {"event": "completed", "data": cur.model_dump_json()}
+
+
+def validate_followup(task: AnalysisTaskRecord, question: str) -> str:
+    """Validate follow-up preconditions before invoking LLM or opening an SSE stream."""
+    clean_q = question.strip()
+    if len(clean_q) < 2:
+        raise ValidationFailedError("Follow-up question must not be empty")
+    if task.report is None:
+        raise ValidationFailedError("Cannot ask follow-up before initial report completes")
+    return clean_q
+
+
+async def run_followup(
+    followup_runner: GroundedFollowupRunner,
+    task_repo: TaskRepository,
+    reader: AnalyticsReader,
+    task: AnalysisTaskRecord,
+    question: str,
+) -> Any:
+    """Execute a synchronous follow-up turn and persist it with updated evidence."""
+    assert task.report is not None
+    turn, updated_report, _ = await followup_runner.ask(
+        reader=reader, report=task.report, prior_turns=task.followups, question=question
+    )
+    await task_repo.append_followup(task.id, turn=turn, updated_report=updated_report)
+    return turn
+
+
+async def stream_followup_sse(
+    followup_runner: GroundedFollowupRunner,
+    task_repo: TaskRepository,
+    reader: AnalyticsReader,
+    task: AnalysisTaskRecord,
+    question: str,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream follow-up tool statuses, live answer tokens, and final persisted FollowupTurn."""
+    assert task.report is not None
+    try:
+        async for event in followup_runner.ask_stream(
+            reader=reader,
+            report=task.report,
+            prior_turns=task.followups,
+            question=question,
+        ):
+            kind = event["type"]
+            if kind == "status":
+                payload = {"stage": event["stage"], "message": event["message"]}
+                yield {"event": "status", "data": json.dumps(payload, ensure_ascii=False)}
+            elif kind == "token":
+                payload = {"delta": event["delta"]}
+                yield {"event": "token", "data": json.dumps(payload, ensure_ascii=False)}
+            elif kind == "reset":
+                yield {"event": "reset", "data": "{}"}
+            elif kind == "result":
+                turn = event["turn"]
+                await task_repo.append_followup(
+                    task.id, turn=turn, updated_report=event["updated_report"]
+                )
+                yield {"event": "done", "data": turn.model_dump_json()}
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        err = json.dumps({"message": str(exc)[:300]}, ensure_ascii=False)
+        yield {"event": "error", "data": err}

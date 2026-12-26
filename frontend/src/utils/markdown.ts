@@ -20,7 +20,12 @@ export function renderGroundedMarkdown(rawText: string): string {
 }
 
 export function renderGroundedBlockMarkdown(rawText: string): string {
-  const html = marked.parse(rawText, { async: false, breaks: true }) as string;
+  const html = (marked.parse(rawText, { async: false, breaks: true }) as string)
+    .replace(
+      /<table>/g,
+      '<div class="overflow-x-auto my-2 rounded-lg border border-slate-200/80 bg-white"><table>'
+    )
+    .replace(/<\/table>/g, "</table></div>");
   return DOMPurify.sanitize(injectCitationBadges(html), {
     ALLOWED_TAGS: [
       "p",
@@ -28,12 +33,23 @@ export function renderGroundedBlockMarkdown(rawText: string): string {
       "strong",
       "em",
       "code",
+      "pre",
       "ul",
       "ol",
       "li",
       "blockquote",
+      "h1",
+      "h2",
       "h3",
       "h4",
+      "hr",
+      "table",
+      "thead",
+      "tbody",
+      "tr",
+      "th",
+      "td",
+      "div",
       "button",
     ],
     ADD_ATTR: ["data-evidence-id", "type", "class"],

@@ -261,6 +261,107 @@ export const apiClient = {
     });
   },
 
+  async streamFollowup(
+    taskId: string,
+    question: string,
+    handlers: {
+      onStatus: (evt: { stage: string; message: string }) => void;
+      onToken: (delta: string) => void;
+      onReset: () => void;
+      onDone: (turn: FollowupTurn) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    });
+    const token = getStoredToken();
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+    const resp = await fetch(`/api/v1/tasks/${taskId}/followups/stream`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ question }),
+      signal,
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      const msg =
+        typeof data?.error?.message === "string"
+          ? data.error.message
+          : typeof data?.detail === "string"
+            ? data.detail
+            : `Request failed (${resp.status})`;
+      throw new Error(msg);
+    }
+    if (!resp.body) {
+      throw new Error("Stream response body unavailable");
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finished = false;
+
+    const dispatchFrame = (rawFrame: string): void => {
+      const lines = rawFrame.split(/\r?\n/);
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const payloadStr = dataLines.join("\n");
+      const parsed = JSON.parse(payloadStr);
+      if (eventName === "status") {
+        handlers.onStatus(parsed);
+      } else if (eventName === "token" && typeof parsed?.delta === "string") {
+        handlers.onToken(parsed.delta);
+      } else if (eventName === "reset") {
+        handlers.onReset();
+      } else if (eventName === "done") {
+        finished = true;
+        handlers.onDone(parsed as FollowupTurn);
+      } else if (eventName === "error") {
+        throw new Error(
+          typeof parsed?.message === "string"
+            ? parsed.message
+            : "追问生成失败，请稍后重试"
+        );
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? "";
+        for (const frame of parts) {
+          if (frame.trim()) dispatchFrame(frame);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        dispatchFrame(buffer);
+      }
+      if (!finished) {
+        throw new Error("追问连接意外中断，请重试");
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  },
+
   async listFailedTasks(): Promise<FailedTaskRecord[]> {
     return apiFetch<FailedTaskRecord[]>("/api/v1/admin/failed-tasks");
   },

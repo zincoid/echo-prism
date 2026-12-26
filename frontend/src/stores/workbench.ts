@@ -13,9 +13,18 @@ import type {
   DatasetSummary,
   EvidenceItem,
   FailedTaskRecord,
+  FollowupTurn,
   TaskProgressEvent,
   UserAccount,
 } from "../types/domain";
+
+export interface ActiveFollowupStream {
+  taskId: string;
+  question: string;
+  statusStage: string;
+  statusMessage: string;
+  answerText: string;
+}
 
 export const useWorkbenchStore = defineStore("workbench", () => {
   const isDemoMode = ref<boolean>(
@@ -41,9 +50,11 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   const isDlqOpen = ref<boolean>(false);
   const errorMessage = ref<string | null>(null);
   const isBusy = ref<boolean>(false);
+  const activeFollowup = ref<ActiveFollowupStream | null>(null);
 
   let stopSse: (() => void) | null = null;
   let datasetPollTimer: number | null = null;
+  let followupAbortController: AbortController | null = null;
 
   const selectedDataset = computed<DatasetSummary | null>(
     () => datasets.value.find((d) => d.id === selectedDatasetId.value) ?? null
@@ -424,6 +435,9 @@ export const useWorkbenchStore = defineStore("workbench", () => {
         return;
       }
     }
+    if (activeFollowup.value?.taskId === taskId) {
+      cancelFollowup();
+    }
     tasks.value = tasks.value.filter((t) => t.id !== taskId);
     if (currentTask.value?.id === taskId) {
       selectTask(selectedDatasetTasks.value[0] ?? null);
@@ -619,31 +633,107 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
-  async function submitFollowup(question: string): Promise<void> {
-    if (!currentTask.value) return;
+  function applyFollowupTurn(targetTaskId: string, turn: FollowupTurn): void {
+    const targets = new Set<AnalysisTaskRecord>();
+    const inList = tasks.value.find((t) => t.id === targetTaskId);
+    if (inList) targets.add(inList);
+    if (currentTask.value?.id === targetTaskId) targets.add(currentTask.value);
+    for (const target of targets) {
+      target.followups.push(turn);
+      if (target.report && turn.new_evidence) {
+        Object.assign(target.report.evidence_map, turn.new_evidence);
+      }
+    }
+  }
+
+  function cancelFollowup(): void {
+    followupAbortController?.abort();
+    followupAbortController = null;
+    activeFollowup.value = null;
+  }
+
+  async function submitFollowup(question: string): Promise<boolean> {
+    const targetTaskId = currentTask.value?.id;
+    if (!targetTaskId || activeFollowup.value) return false;
     clearError();
-    isBusy.value = true;
+
+    const controller = new AbortController();
+    followupAbortController = controller;
+    activeFollowup.value = {
+      taskId: targetTaskId,
+      question,
+      statusStage: "thinking",
+      statusMessage: "正在结合报告与证据分析问题...",
+      answerText: "",
+    };
+
     try {
       if (isDemoMode.value) {
-        currentTask.value.followups.push({
+        const demoText =
+          "离线演示回复：根据已核验的跨表统计，POST-101 商详点击率约为 1.73%，负面主要聚焦于续航功耗簇 [S1] [M1] [C1]。";
+        for (let i = 0; i < demoText.length; i += 8) {
+          if (controller.signal.aborted) return false;
+          if (activeFollowup.value?.taskId === targetTaskId) {
+            activeFollowup.value.statusStage = "streaming";
+            activeFollowup.value.statusMessage = "正在生成回答...";
+            activeFollowup.value.answerText += demoText.slice(i, i + 8);
+          }
+          await new Promise((r) => window.setTimeout(r, 20));
+        }
+        if (controller.signal.aborted) return false;
+        applyFollowupTurn(targetTaskId, {
           question,
-          answer:
-            "离线演示回复：根据已核验的跨表统计，POST-101 商详点击率约为 1.73%，负面主要聚焦于续航功耗簇 [S1] [M1] [C1]。",
+          answer: demoText,
           citation_ids: ["S1", "M1", "C1"],
           new_evidence: {},
           created_at: new Date().toISOString(),
         });
-        return;
+        return true;
       }
-      const turn = await apiClient.askFollowup(currentTask.value.id, question);
-      currentTask.value.followups.push(turn);
-      if (currentTask.value.report && turn.new_evidence) {
-        Object.assign(currentTask.value.report.evidence_map, turn.new_evidence);
-      }
+
+      await apiClient.streamFollowup(
+        targetTaskId,
+        question,
+        {
+          onStatus: (evt) => {
+            if (activeFollowup.value?.taskId === targetTaskId) {
+              activeFollowup.value.statusStage = evt.stage;
+              activeFollowup.value.statusMessage = evt.message;
+            }
+          },
+          onToken: (delta) => {
+            if (activeFollowup.value?.taskId === targetTaskId) {
+              activeFollowup.value.statusStage = "streaming";
+              activeFollowup.value.statusMessage = "正在生成回答...";
+              activeFollowup.value.answerText += delta;
+            }
+          },
+          onReset: () => {
+            if (activeFollowup.value?.taskId === targetTaskId) {
+              activeFollowup.value.answerText = "";
+            }
+          },
+          onDone: (turn) => {
+            applyFollowupTurn(targetTaskId, turn);
+          },
+        },
+        controller.signal
+      );
+      return true;
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return false;
+      }
       errorMessage.value = (err as Error).message;
+      return false;
     } finally {
-      isBusy.value = false;
+      if (followupAbortController === controller) {
+        followupAbortController = null;
+        activeFollowup.value = null;
+      }
     }
   }
 
@@ -724,6 +814,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     isDlqOpen,
     errorMessage,
     isBusy,
+    activeFollowup,
     clearError,
     openEvidenceDrawer,
     closeEvidenceDrawer,
@@ -751,6 +842,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     focusEvidence,
     submitRating,
     submitFollowup,
+    cancelFollowup,
     openDlqDrawer,
     replayDeadLetter,
     clearDeadLetters,

@@ -168,6 +168,18 @@ class StubContainer:
             created_at=datetime.now(UTC),
         )
 
+    async def stream_followup(
+        self, task_id: str, *, user_id: int, question: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        turn = await self.ask_followup(task_id, user_id=user_id, question=question)
+
+        async def _gen() -> AsyncIterator[dict[str, Any]]:
+            yield {"event": "status", "data": '{"stage":"thinking","message":"正在分析..."}'}
+            yield {"event": "token", "data": '{"delta":"续航问题集中在开启深度降噪场景 [C1]。"}'}
+            yield {"event": "done", "data": turn.model_dump_json()}
+
+        return _gen()
+
     async def list_dead_letters(
         self, *, actor: UserAccount, limit: int = 50
     ) -> list[FailedTaskRecord]:
@@ -252,6 +264,14 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
         )
         assert followup.status_code == 200
         assert followup.json()["citation_ids"] == ["C1"]
+
+        followup_stream = await client.post(
+            "/api/v1/tasks/task-001/followups/stream",
+            json={"question": "具体集中在哪个固件版本？"},
+        )
+        assert followup_stream.status_code == 200
+        assert "event: token" in followup_stream.text
+        assert "event: done" in followup_stream.text
 
         dlq_replay = await client.post("/api/v1/admin/failed-tasks/7/replay")
         assert dlq_replay.status_code == 200

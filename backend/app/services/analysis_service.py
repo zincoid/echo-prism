@@ -1,7 +1,6 @@
 """Attribution task dispatch, checkpoint persistence, live cancellation, & follow-up service."""
 
 import asyncio
-import hashlib
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -24,10 +23,6 @@ from app.logging import bind_trace_context
 from app.services import task_stream
 
 ReaderFactory = Callable[[DatasetSummary], AnalyticsReader]
-
-
-def _goal_digest(goal: str) -> str:
-    return hashlib.sha256(" ".join(goal.strip().lower().split()).encode()).hexdigest()[:32]
 
 
 class AnalysisService:
@@ -82,7 +77,7 @@ class AnalysisService:
         if len(goal) < 4:
             raise ValidationFailedError("Analysis goal must be at least 4 characters")
         await self._require_ready_dataset(dataset_id, user_id=user_id)
-        digest = _goal_digest(goal)
+        digest = task_stream.goal_digest(goal)
         async with self._redis.lock(f"task:{user_id}:{dataset_id}:{mode.value}:{digest}"):
             if not force_refresh:
                 hit = await self._tasks.find_reusable(
@@ -145,9 +140,11 @@ class AnalysisService:
         """Worker entrypoint executing LangGraph nodes with per-node checkpointing & live stop."""
         bind_trace_context(task_id=task_id)
         task = await self._tasks.get_task(task_id)
-        if task is None or task.status in task_stream.TERMINAL_STATUSES:
-            return task
-        if await self._broadcaster.is_task_cancelled(task_id):
+        if (
+            task is None
+            or task.status in task_stream.TERMINAL_STATUSES
+            or await self._broadcaster.is_task_cancelled(task_id)
+        ):
             return task
         dataset = await self._require_ready_dataset(task.dataset_id)
         ckpt0 = await self._tasks.get_checkpoint(task_id)
@@ -197,10 +194,7 @@ class AnalysisService:
 
     def stream_task_events(self, task_id: str, *, user_id: int) -> AsyncIterator[dict[str, Any]]:
         return task_stream.stream_task_sse(
-            broadcaster=self._broadcaster,
-            task_repo=self._tasks,
-            task_id=task_id,
-            user_id=user_id,
+            broadcaster=self._broadcaster, task_repo=self._tasks, task_id=task_id, user_id=user_id
         )
 
     async def rate_task(self, task_id: str, *, user_id: int, rating: int) -> None:
@@ -209,23 +203,28 @@ class AnalysisService:
         if not await self._tasks.set_rating(task_id, user_id=user_id, rating=rating):
             raise ResourceNotFoundError(f"Analysis task '{task_id}' not found")
 
-    async def ask_followup(self, task_id: str, *, user_id: int, question: str) -> FollowupTurn:
-        clean_q = question.strip()
-        if len(clean_q) < 2:
-            raise ValidationFailedError("Follow-up question must not be empty")
+    async def _prep_followup(
+        self, task_id: str, user_id: int, question: str
+    ) -> tuple[AnalysisTaskRecord, DatasetSummary, str]:
         task = await self.get_task(task_id, user_id=user_id)
-        if task.report is None:
-            raise ValidationFailedError("Cannot ask follow-up before initial report completes")
-        dataset = await self._require_ready_dataset(task.dataset_id, user_id=user_id)
+        q = task_stream.validate_followup(task, question)
+        ds = await self._require_ready_dataset(task.dataset_id, user_id=user_id)
         await self._rate_limiter.check_or_raise(scope="followup_ask", user_id=user_id)
-        turn, updated_report, _ = await self._followup.ask(
-            reader=self._reader_factory(dataset),
-            report=task.report,
-            prior_turns=task.followups,
-            question=clean_q,
+        return task, ds, q
+
+    async def ask_followup(self, task_id: str, *, user_id: int, question: str) -> FollowupTurn:
+        t, ds, q = await self._prep_followup(task_id, user_id, question)
+        return await task_stream.run_followup(
+            self._followup, self._tasks, self._reader_factory(ds), t, q
         )
-        await self._tasks.append_followup(task_id, turn=turn, updated_report=updated_report)
-        return turn
+
+    async def stream_followup(
+        self, task_id: str, *, user_id: int, question: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        t, ds, q = await self._prep_followup(task_id, user_id, question)
+        return task_stream.stream_followup_sse(
+            self._followup, self._tasks, self._reader_factory(ds), t, q
+        )
 
     async def _emit(
         self, task_id: str, status: TaskStatus, stage: str, msg: str, ckpt: Any = None

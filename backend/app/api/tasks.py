@@ -131,3 +131,16 @@ async def ask_task_followup(
     return await container.analysis_service.ask_followup(
         task_id, user_id=user.id, question=body.question
     )
+
+
+@router.post("/tasks/{task_id}/followups/stream")
+async def stream_task_followup(
+    task_id: str,
+    body: FollowupRequest,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> EventSourceResponse:
+    generator = await container.analysis_service.stream_followup(
+        task_id, user_id=user.id, question=body.question
+    )
+    return EventSourceResponse(generator, ping=15)

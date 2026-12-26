@@ -1,10 +1,10 @@
 """OpenAI-compatible LLMGateway built on `langchain-openai` with native Pydantic binding."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any, TypeVar
 
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from pydantic import BaseModel, SecretStr
 
@@ -15,6 +15,15 @@ from app.logging import get_logger
 
 logger = get_logger(__name__)
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+
+def _chunk_text(chunk: Any) -> str:
+    content = getattr(chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content)
+    return ""
 
 
 def _extract_usage(message: Any) -> TokenUsage:
@@ -148,6 +157,40 @@ class OpenAICompatibleLLMGateway:
         except Exception as exc:
             raise TransientError(f"LLM tool invocation failed: {exc}") from exc
         return ai_message, _extract_usage(ai_message)
+
+    async def stream_with_tools(
+        self,
+        *,
+        messages: Sequence[Any],
+        tools: Sequence[Any],
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Stream answer tokens live while accumulating full AIMessage & tool_calls."""
+        self._ensure_key()
+        bound = self._reasoning.bind_tools(list(tools)) if tools else self._reasoning
+        merged: Any = None
+        saw_tool_chunks = False
+        try:
+            async for chunk in bound.astream(list(messages)):
+                merged = chunk if merged is None else merged + chunk
+                if getattr(chunk, "tool_call_chunks", None):
+                    saw_tool_chunks = True
+                if not saw_tool_chunks:
+                    delta = _chunk_text(chunk)
+                    if delta:
+                        yield ("token", delta)
+        except Exception as exc:
+            raise TransientError(f"LLM streaming invocation failed: {exc}") from exc
+        if merged is None:
+            ai_message = AIMessage(content="")
+        else:
+            ai_message = AIMessage(
+                content=merged.content,
+                tool_calls=list(getattr(merged, "tool_calls", None) or []),
+                additional_kwargs=dict(getattr(merged, "additional_kwargs", None) or {}),
+                response_metadata=dict(getattr(merged, "response_metadata", None) or {}),
+                usage_metadata=getattr(merged, "usage_metadata", None),
+            )
+        yield ("done", (ai_message, _extract_usage(ai_message)))
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]] | None:
         if not self._settings.llm_embedding_enabled or not self._settings.llm_api_key:

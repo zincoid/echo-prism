@@ -1,13 +1,11 @@
-"""Grounded multi-turn follow-up Q&A reusing `tools.py` and the task's `EvidenceCatalog`."""
+"""Grounded multi-turn follow-up Q&A with live streaming, tool status, and verified citations."""
 
 import re
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Any
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.message import add_messages
-from langgraph.prebuilt import ToolNode
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent.catalog import EvidenceCatalog
 from app.agent.prompts import FOLLOWUP_SYSTEM_PROMPT
@@ -15,10 +13,12 @@ from app.agent.tools import build_analysis_tools
 from app.domain.analysis import AnalysisReport, FollowupTurn, TokenUsage
 from app.domain.ports import AnalyticsReader, LLMGateway
 
-
-class _FollowupState(TypedDict):
-    messages: Annotated[list[AnyMessage], add_messages]
-    rounds: int
+_TOOL_STATUS_MAP: dict[str, tuple[str, str]] = {
+    "query_dataset_sql": ("querying", "正在执行数据统计下钻..."),
+    "search_feedbacks": ("searching", "正在检索相关评论原话..."),
+    "get_feedback_thread": ("thread", "正在展开评论楼中楼对话..."),
+    "get_dataset_overview": ("querying", "正在读取数据集全局概览..."),
+}
 
 
 def _extract_text(message: Any) -> str:
@@ -33,92 +33,156 @@ def _extract_text(message: Any) -> str:
     return str(content or "").strip()
 
 
+def _format_report_sections(report: AnalysisReport) -> str:
+    lines: list[str] = []
+    for sec in report.sections[:6]:
+        pts = "；".join(p[:120] for p in sec.supporting_points[:3])
+        suffix = f"（要点：{pts}）" if pts else ""
+        lines.append(f"- {sec.heading}：{sec.claim[:260]}{suffix}")
+    return "\n".join(lines) if lines else "(无章节摘要)"
+
+
+def _tool_status_for(tool_calls: list[dict[str, Any]]) -> tuple[str, str]:
+    names = [str(tc.get("name") or "") for tc in tool_calls]
+    for name in names:
+        if name in _TOOL_STATUS_MAP:
+            return _TOOL_STATUS_MAP[name]
+    return ("querying", "正在调用工具检索证据...")
+
+
+async def _run_tool_calls(
+    tools_by_name: dict[str, Any], tool_calls: list[dict[str, Any]]
+) -> list[ToolMessage]:
+    results: list[ToolMessage] = []
+    for tc in tool_calls:
+        name = str(tc.get("name") or "")
+        tc_id = str(tc.get("id") or name)
+        tool_obj = tools_by_name.get(name)
+        if tool_obj is None:
+            results.append(
+                ToolMessage(content=f"Unknown tool '{name}'", tool_call_id=tc_id, name=name)
+            )
+            continue
+        try:
+            res = await tool_obj.ainvoke(tc.get("args") or {})
+            content = res if isinstance(res, str) else str(res)
+        except Exception as exc:
+            content = f"Tool error ({name}): {exc}"
+        results.append(ToolMessage(content=content, tool_call_id=tc_id, name=name))
+    return results
+
+
 class GroundedFollowupRunner:
-    """Answers follow-up questions via a compact LangGraph tool loop and verified citations."""
+    """Answers follow-up questions with live token streaming, tool drill-down, and grounding."""
 
     def __init__(self, llm: LLMGateway, *, max_tool_rounds: int = 3) -> None:
         self._llm = llm
         self._max_rounds = max_tool_rounds
 
-    async def ask(
+    async def _step_llm(
+        self, messages: list[AnyMessage], tools: list[Any]
+    ) -> AsyncIterator[tuple[str, Any]]:
+        streamer = getattr(self._llm, "stream_with_tools", None)
+        if callable(streamer):
+            async for event in streamer(messages=messages, tools=tools):
+                yield event
+            return
+        ai_msg, step_usage = await self._llm.invoke_with_tools(messages=messages, tools=tools)
+        text = _extract_text(ai_msg)
+        if text and not getattr(ai_msg, "tool_calls", None):
+            yield ("token", text)
+        yield ("done", (ai_msg, step_usage))
+
+    async def ask_stream(
         self,
         *,
         reader: AnalyticsReader,
         report: AnalysisReport,
         prior_turns: list[FollowupTurn],
         question: str,
-    ) -> tuple[FollowupTurn, AnalysisReport, TokenUsage]:
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield `status`, `token`, `reset`, and final `result` events for a follow-up turn."""
         before_ids = set(report.evidence_map.keys())
         catalog = EvidenceCatalog(existing=report.evidence_map)
         tools = build_analysis_tools(reader=reader, llm=self._llm, catalog=catalog)
+        tools_by_name = {t.name: t for t in tools}
         usage = TokenUsage()
 
-        async def _agent_step(state: _FollowupState) -> dict[str, Any]:
-            nonlocal usage
-            active_tools = tools if state["rounds"] < self._max_rounds else []
-            ai_msg, step_usage = await self._llm.invoke_with_tools(
-                messages=state["messages"], tools=active_tools
-            )
-            usage = usage.add(step_usage)
-            return {"messages": [ai_msg], "rounds": state["rounds"] + 1}
-
-        def _route(state: _FollowupState) -> Literal["tools", "__end__"]:
-            last = state["messages"][-1] if state["messages"] else None
-            if (
-                isinstance(last, AIMessage)
-                and last.tool_calls
-                and state["rounds"] <= self._max_rounds
-            ):
-                return "tools"
-            return "__end__"
-
-        graph = StateGraph(_FollowupState)
-        graph.add_node("agent", _agent_step)
-        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-        graph.add_edge(START, "agent")
-        graph.add_conditional_edges("agent", _route, {"tools": "tools", "__end__": END})
-        graph.add_edge("tools", "agent")
-        compiled = graph.compile()
-
         history_str = "\n".join(f"Q: {t.question}\nA: {t.answer}" for t in prior_turns[-4:])
-        seed: _FollowupState = {
-            "rounds": 0,
-            "messages": [
+        sections_str = _format_report_sections(report)
+        takeaways_str = "\n".join(f"- {t}" for t in report.key_takeaways[:5])
+        messages: list[AnyMessage] = [
+            SystemMessage(content=FOLLOWUP_SYSTEM_PROMPT),
+            HumanMessage(
+                content=(
+                    f"Existing Report Headline: {report.headline}\n"
+                    f"Existing Report Summary: {report.executive_summary}\n"
+                    f"Key Takeaways:\n{takeaways_str or '(none)'}\n"
+                    f"Existing Report Sections:\n{sections_str}\n\n"
+                    f"Existing Evidence Digest:\n{catalog.render_prompt_digest()}\n"
+                    f"Recent Follow-ups:\n{history_str or '(none)'}\n\n"
+                    f"New User Question: {question}\n"
+                    "Use tools only if new stats or quotes are needed; otherwise answer directly "
+                    "in concise, well-structured Chinese Markdown (tables/lists allowed) with "
+                    "inline evidence citations like [S1] [M1] [C1]."
+                )
+            ),
+        ]
+
+        yield {"type": "status", "stage": "thinking", "message": "正在结合报告与证据分析问题..."}
+
+        raw_answer = ""
+        for round_idx in range(self._max_rounds + 1):
+            active_tools = tools if round_idx < self._max_rounds else []
+            emitted_tokens = False
+            ai_msg: Any = None
+            async for kind, payload in self._step_llm(messages, active_tools):
+                if kind == "token":
+                    emitted_tokens = True
+                    yield {"type": "token", "delta": payload}
+                elif kind == "done":
+                    ai_msg, step_usage = payload
+                    usage = usage.add(step_usage)
+
+            if not isinstance(ai_msg, AIMessage):
+                break
+            messages.append(ai_msg)
+
+            if ai_msg.tool_calls and active_tools:
+                if emitted_tokens:
+                    yield {"type": "reset"}
+                stage, status_msg = _tool_status_for(list(ai_msg.tool_calls))
+                yield {"type": "status", "stage": stage, "message": status_msg}
+                messages.extend(await _run_tool_calls(tools_by_name, list(ai_msg.tool_calls)))
+                yield {
+                    "type": "status",
+                    "stage": "answering",
+                    "message": "已获取补充证据，正在整理回答...",
+                }
+                continue
+
+            raw_answer = _extract_text(ai_msg)
+            break
+
+        if not raw_answer:
+            yield {"type": "status", "stage": "answering", "message": "正在生成最终回答..."}
+            fallback_msgs: list[AnyMessage] = [
                 SystemMessage(content=FOLLOWUP_SYSTEM_PROMPT),
                 HumanMessage(
                     content=(
-                        f"Existing Report Headline: {report.headline}\n"
-                        f"Existing Report Summary: {report.executive_summary}\n"
-                        f"Existing Evidence Digest:\n{catalog.render_prompt_digest()}\n"
-                        f"Recent Follow-ups:\n{history_str}\n\n"
-                        f"New User Question: {question}\n"
-                        "Use tools only if new data is required; otherwise directly answer in "
-                        "clear Chinese Markdown with inline evidence citations like [S1] [M1] [C1]."
+                        f"Question: {question}\n"
+                        f"Updated Evidence Catalog:\n{catalog.render_prompt_digest()}\n"
+                        "Write a complete grounded Chinese answer with inline citations."
                     )
                 ),
-            ],
-        }
-        final_state = await compiled.ainvoke(seed)
-        final_msgs = list(final_state.get("messages") or [])
-        last_msg = final_msgs[-1] if final_msgs else None
-        raw_answer = _extract_text(last_msg) if isinstance(last_msg, AIMessage) else ""
-
-        if not raw_answer:
-            fallback_msg, extra_usage = await self._llm.invoke_with_tools(
-                messages=[
-                    SystemMessage(content=FOLLOWUP_SYSTEM_PROMPT),
-                    HumanMessage(
-                        content=(
-                            f"Question: {question}\n"
-                            f"Updated Evidence Catalog:\n{catalog.render_prompt_digest()}\n"
-                            "Write a complete grounded Chinese answer with inline citations."
-                        )
-                    ),
-                ],
-                tools=[],
-            )
-            usage = usage.add(extra_usage)
-            raw_answer = _extract_text(fallback_msg)
+            ]
+            async for kind, payload in self._step_llm(fallback_msgs, []):
+                if kind == "token":
+                    yield {"type": "token", "delta": payload}
+                elif kind == "done":
+                    fallback_msg, extra_usage = payload
+                    usage = usage.add(extra_usage)
+                    raw_answer = _extract_text(fallback_msg)
 
         all_ev = catalog.all_items()
         valid_cids: list[str] = []
@@ -142,4 +206,21 @@ class GroundedFollowupRunner:
             new_evidence=new_ev,
             created_at=datetime.now(UTC),
         )
-        return turn, updated_report, usage
+        yield {"type": "result", "turn": turn, "updated_report": updated_report, "usage": usage}
+
+    async def ask(
+        self,
+        *,
+        reader: AnalyticsReader,
+        report: AnalysisReport,
+        prior_turns: list[FollowupTurn],
+        question: str,
+    ) -> tuple[FollowupTurn, AnalysisReport, TokenUsage]:
+        final: dict[str, Any] | None = None
+        async for event in self.ask_stream(
+            reader=reader, report=report, prior_turns=prior_turns, question=question
+        ):
+            if event.get("type") == "result":
+                final = event
+        assert final is not None
+        return final["turn"], final["updated_report"], final["usage"]

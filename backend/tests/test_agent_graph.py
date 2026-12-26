@@ -376,6 +376,65 @@ async def test_grounded_followup_reuses_catalog_without_id_collision() -> None:
     assert "R1" in turn.citation_ids
 
 
+async def test_streaming_followup_includes_report_sections_and_emits_events() -> None:
+    reader = InMemoryAnalyticsReader()
+    llm = ScriptedAgentLLM()
+    runner = AttributionGraphRunner(llm=llm, max_tool_steps=8, max_critic_rounds=2)
+    _, report, _, _ = await runner.run(
+        reader=reader, user_goal="分析耳机续航槽点", mode=AnalysisMode.TOPIC_MINING
+    )
+
+    class StreamingFollowupLLM(ScriptedAgentLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen_prompts: list[str] = []
+
+        async def stream_with_tools(self, *, messages: Sequence[Any], tools: Sequence[Any]):
+            self.seen_prompts.append("\n".join(str(getattr(m, "content", "")) for m in messages))
+            if len(self.seen_prompts) == 1:
+                msg = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "f_stream_1",
+                            "name": "get_feedback_thread",
+                            "args": {"feedback_key": "FB-1001"},
+                        }
+                    ],
+                )
+                yield ("done", (msg, TokenUsage(total_tokens=20)))
+                return
+            for piece in ("高赞回复显示关闭头部追踪", "可改善续航 [R1] [C999]。"):
+                yield ("token", piece)
+            yield (
+                "done",
+                (
+                    AIMessage(content="高赞回复显示关闭头部追踪可改善续航 [R1] [C999]。"),
+                    TokenUsage(total_tokens=25),
+                ),
+            )
+
+    stream_llm = StreamingFollowupLLM()
+    followup_runner = GroundedFollowupRunner(stream_llm)
+    events = [
+        ev
+        async for ev in followup_runner.ask_stream(
+            reader=reader,
+            report=report,
+            prior_turns=[],
+            question="展开说说续航缩水小节的回复",
+        )
+    ]
+    assert "续航缩水成首要槽点" in stream_llm.seen_prompts[0]
+    stages = [e["stage"] for e in events if e["type"] == "status"]
+    assert "thinking" in stages and "thread" in stages
+    tokens = "".join(e["delta"] for e in events if e["type"] == "token")
+    assert "关闭头部追踪" in tokens
+    final = next(e for e in events if e["type"] == "result")
+    assert "[C999]" not in final["turn"].answer
+    assert "R1" in final["turn"].new_evidence
+
+
 async def test_overview_summary_numbers_and_fallback_chart_selection() -> None:
     reader = InMemoryAnalyticsReader()
     catalog = EvidenceCatalog()
