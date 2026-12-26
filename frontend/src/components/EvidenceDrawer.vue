@@ -75,7 +75,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
   >
     <aside
       v-if="store.isEvidenceDrawerOpen"
-      class="fixed right-0 top-14 bottom-0 z-30 w-full max-w-[460px] bg-white border-l border-slate-200/90 shadow-[-8px_0_30px_rgba(15,23,42,0.08)] flex flex-col"
+      class="fixed right-0 top-14 bottom-0 z-30 w-full max-w-[460px] bg-white border-l border-slate-200/80 flex flex-col"
     >
       <!-- Drawer Header -->
       <div class="px-5 py-4 border-b border-slate-100 space-y-3 shrink-0">

@@ -52,16 +52,33 @@ function taskStatusText(status: string): string {
 </script>
 
 <template>
-  <div
-    v-if="store.isSidebarOpen"
-    class="fixed inset-x-0 top-14 bottom-0 z-20 bg-slate-900/20 lg:hidden"
-    @click="store.isSidebarOpen = false"
-  ></div>
-
-  <aside
-    v-if="store.isSidebarOpen"
-    class="fixed lg:static top-14 bottom-0 left-0 z-20 w-64 shrink-0 border-r border-slate-200/80 bg-white flex flex-col h-[calc(100vh-3.5rem)] lg:h-full shadow-xl lg:shadow-none overflow-hidden"
+  <Transition
+    enter-active-class="transition-opacity duration-200 ease-out"
+    enter-from-class="opacity-0"
+    enter-to-class="opacity-100"
+    leave-active-class="transition-opacity duration-150 ease-in"
+    leave-from-class="opacity-100"
+    leave-to-class="opacity-0"
   >
+    <div
+      v-if="store.isSidebarOpen"
+      class="absolute inset-0 z-20 bg-slate-900/20 lg:hidden"
+      @click="store.isSidebarOpen = false"
+    ></div>
+  </Transition>
+
+  <Transition
+    enter-active-class="transition duration-200 ease-out"
+    enter-from-class="-translate-x-full opacity-0"
+    enter-to-class="translate-x-0 opacity-100"
+    leave-active-class="transition duration-150 ease-in"
+    leave-from-class="translate-x-0 opacity-100"
+    leave-to-class="-translate-x-full opacity-0"
+  >
+    <aside
+      v-if="store.isSidebarOpen"
+      class="absolute inset-y-0 left-0 z-20 w-64 border-r border-slate-200/80 bg-white flex flex-col shadow-xl lg:shadow-none overflow-hidden"
+    >
     <!-- Primary Action -->
     <div class="p-3 border-b border-slate-100">
       <button
@@ -277,5 +294,6 @@ function taskStatusText(status: string): string {
         </div>
       </section>
     </div>
-  </aside>
+    </aside>
+  </Transition>
 </template>

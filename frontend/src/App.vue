@@ -302,8 +302,11 @@ async function rerunCurrentTask(): Promise<void> {
       <DatasetSidebar />
 
       <main
-        class="flex-1 overflow-y-auto transition-[padding] duration-200"
-        :class="store.isEvidenceDrawerOpen ? 'xl:pr-[460px]' : ''"
+        class="flex-1 overflow-y-auto transition-[padding] duration-200 ease-out"
+        :class="[
+          store.isSidebarOpen ? 'lg:pl-64' : '',
+          store.isEvidenceDrawerOpen ? 'xl:pr-[460px]' : '',
+        ]"
       >
         <div class="max-w-4xl mx-auto px-5 sm:px-8 py-6 sm:py-8 space-y-6">
           <!-- Unified Top Command Bar (Editable on New Question, Read-Only on Task View) -->
