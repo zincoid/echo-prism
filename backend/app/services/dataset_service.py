@@ -5,7 +5,7 @@ from collections import Counter
 
 from app.datasources.registry import DataSourceRegistry
 from app.domain.dataset import DatasetStats, DatasetStatus, DatasetSummary, SourceSpec
-from app.domain.errors import PermanentError, ResourceNotFoundError
+from app.domain.errors import PermanentError, ResourceNotFoundError, TransientError
 from app.domain.ports import LLMGateway
 from app.infra.db.dataset_repo import DatasetRepository
 from app.infra.mq.publisher import MqPublisher
@@ -83,7 +83,9 @@ class DatasetService:
         if not deleted:
             raise ResourceNotFoundError(f"Dataset {dataset_id} not found")
 
-    async def process_ingestion(self, dataset_id: int) -> DatasetSummary:
+    async def process_ingestion(
+        self, dataset_id: int, *, final_attempt: bool = True
+    ) -> DatasetSummary:
         """Worker entrypoint: polymorphic fetch -> clean -> tag & embed -> cluster -> commit."""
         bind_trace_context(dataset_id=dataset_id)
         loaded = await self._repo.load_source_spec(dataset_id)
@@ -143,6 +145,9 @@ class DatasetService:
             await self._notify(dataset_id, "ready", "Dataset ready for attribution analysis")
             return ready
         except Exception as exc:
+            if isinstance(exc, TransientError) and not final_attempt:
+                await self._notify(dataset_id, "retrying", str(exc)[:300])
+                raise
             await self._repo.mark_failed(dataset_id, str(exc))
             await self._notify(dataset_id, "failed", str(exc)[:300])
             raise

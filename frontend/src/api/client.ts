@@ -44,9 +44,17 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg =
-      data?.error?.message || data?.detail || `Request failed (${resp.status})`;
-    throw new Error(String(msg));
+    let msg: string = `Request failed (${resp.status})`;
+    if (typeof data?.error?.message === "string") {
+      msg = data.error.message;
+    } else if (typeof data?.detail === "string") {
+      msg = data.detail;
+    } else if (Array.isArray(data?.detail)) {
+      msg = data.detail
+        .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
+        .join("; ");
+    }
+    throw new Error(msg);
   }
   return data as T;
 }

@@ -149,20 +149,45 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
+  function syncDefaultEvidence(task: AnalysisTaskRecord | null): void {
+    const keys = Object.keys(task?.report?.evidence_map ?? {});
+    if (keys.length === 0) {
+      activeEvidenceId.value = null;
+      return;
+    }
+    if (!activeEvidenceId.value || !keys.includes(activeEvidenceId.value)) {
+      activeEvidenceId.value = keys[0];
+    }
+  }
+
+  function selectTask(task: AnalysisTaskRecord | null): void {
+    if (stopSse) {
+      stopSse();
+      stopSse = null;
+    }
+    liveProgress.value = [];
+    currentTask.value = task;
+    syncDefaultEvidence(task);
+    if (
+      !isDemoMode.value &&
+      task &&
+      (task.status === "queued" || task.status === "running")
+    ) {
+      attachTaskStream(task.id);
+    }
+  }
+
   async function selectDataset(datasetId: number): Promise<void> {
     selectedDatasetId.value = datasetId;
     if (isDemoMode.value) {
-      currentTask.value = datasetId === 101 ? tasks.value[0] ?? null : null;
+      selectTask(datasetId === 101 ? tasks.value[0] ?? null : null);
       return;
     }
-    tasks.value = await apiClient.listDatasetTasks(datasetId);
-    currentTask.value = tasks.value[0] ?? null;
-    if (
-      currentTask.value &&
-      (currentTask.value.status === "queued" ||
-        currentTask.value.status === "running")
-    ) {
-      attachTaskStream(currentTask.value.id);
+    try {
+      tasks.value = await apiClient.listDatasetTasks(datasetId);
+      selectTask(tasks.value[0] ?? null);
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
     }
   }
 
@@ -234,6 +259,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   }
 
   async function removeDataset(datasetId: number): Promise<void> {
+    clearError();
     if (isDemoMode.value) {
       datasets.value = datasets.value.filter((d) => d.id !== datasetId);
       if (selectedDatasetId.value === datasetId) {
@@ -241,12 +267,16 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       }
       return;
     }
-    await apiClient.deleteDataset(datasetId);
-    if (selectedDatasetId.value === datasetId) {
-      selectedDatasetId.value = null;
-      currentTask.value = null;
+    try {
+      await apiClient.deleteDataset(datasetId);
+      if (selectedDatasetId.value === datasetId) {
+        selectedDatasetId.value = null;
+        selectTask(null);
+      }
+      await refreshDatasets();
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
     }
-    await refreshDatasets();
   }
 
   async function startAnalysis(
@@ -281,6 +311,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
         tasks.value.unshift(task);
       }
       currentTask.value = task;
+      syncDefaultEvidence(task);
       if (!cached && (task.status === "queued" || task.status === "running")) {
         attachTaskStream(task.id);
       }
@@ -322,6 +353,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
     if (!currentTask.value || currentTask.value.id === updated.id) {
       currentTask.value = updated;
+      syncDefaultEvidence(updated);
     }
   }
 
@@ -342,8 +374,12 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       currentTask.value.user_rating = rating;
       return;
     }
-    await apiClient.rateTask(currentTask.value.id, rating);
-    currentTask.value.user_rating = rating;
+    try {
+      await apiClient.rateTask(currentTask.value.id, rating);
+      currentTask.value.user_rating = rating;
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    }
   }
 
   async function submitFollowup(question: string): Promise<void> {
@@ -385,14 +421,20 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   }
 
   async function replayDeadLetter(failedId: number): Promise<void> {
+    clearError();
     if (isDemoMode.value) {
       const hit = failedTasks.value.find((f) => f.id === failedId);
       if (hit) hit.status = "replayed";
       return;
     }
-    const updated = await apiClient.replayFailedTask(failedId);
-    const idx = failedTasks.value.findIndex((f) => f.id === failedId);
-    if (idx >= 0) failedTasks.value[idx] = updated;
+    try {
+      const updated = await apiClient.replayFailedTask(failedId);
+      const idx = failedTasks.value.findIndex((f) => f.id === failedId);
+      if (idx >= 0) failedTasks.value[idx] = updated;
+      await refreshDatasets();
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    }
   }
 
   function cleanupStreams(): void {
@@ -430,6 +472,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     logout,
     refreshDatasets,
     selectDataset,
+    selectTask,
     importBilibiliLink,
     uploadCsvBundle,
     removeDataset,

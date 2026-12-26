@@ -66,7 +66,7 @@ async def upload_file_dataset(
     except ValueError as exc:
         raise ValidationFailedError(f"Invalid column_mapping_json: {exc}") from exc
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(container.settings.max_upload_bytes + 1)
     spec = SourceSpec(
         source_type=source_type,
         name=name or (file.filename or "Uploaded Dataset"),

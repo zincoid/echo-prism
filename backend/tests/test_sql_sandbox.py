@@ -48,6 +48,7 @@ def test_preserves_user_cte_while_prepending_sandbox_views() -> None:
         "WITH v_items AS (SELECT * FROM content_items) SELECT * FROM v_items",
         "SELECT pg_sleep(10) FROM v_items",
         "SELECT current_setting('server_version') FROM v_items",
+        "SELECT * FROM generate_series(1, 5000)",
         "WITH RECURSIVE r AS (SELECT 1 UNION ALL SELECT 1 FROM r) SELECT * FROM r",
     ],
 )
@@ -56,3 +57,9 @@ def test_blocks_sql_injection_unauthorized_tables_and_dangerous_functions(
 ) -> None:
     with pytest.raises(ValidationFailedError):
         rewrite_sandboxed_sql(malicious_sql, METRICS)
+
+
+def test_quotes_reserved_keyword_ext_metric_aliases_safely() -> None:
+    reserved_metrics = [MetricDefinition(key="order", label="Order Rank", value_type="int")]
+    rewritten = rewrite_sandboxed_sql('SELECT item_key, "order" FROM v_items', reserved_metrics)
+    assert 'AS "order"' in rewritten

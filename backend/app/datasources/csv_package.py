@@ -1,6 +1,7 @@
 """Multi-encoding CSV & ZIP package adapter built on `charset-normalizer` and `Polars`."""
 
 import hashlib
+import math
 import re
 
 import polars as pl
@@ -62,12 +63,16 @@ class GenericCsvPackageAdapter:
 
         feedbacks: list[FeedbackItem] = []
         counts_by_item: dict[str, int] = {}
+        seen_fkeys: set[str] = set()
         for idx, row in enumerate(fb_df.to_dicts(), start=1):
             text = str(row.get(text_col) or "").strip()
             if not text:
                 continue
             ikey = str(row.get(fb_map.get("item_key", "")) or "ITEM-1").strip() or "ITEM-1"
             fkey = str(row.get(fb_map.get("feedback_key", "")) or f"FB-{idx}").strip()
+            if fkey in seen_fkeys:
+                fkey = f"{fkey}-{idx}"
+            seen_fkeys.add(fkey)
             pkey = str(row.get(fb_map.get("parent_key", "")) or "").strip() or None
             counts_by_item[ikey] = counts_by_item.get(ikey, 0) + 1
             feedbacks.append(
@@ -113,14 +118,20 @@ class GenericCsvPackageAdapter:
         seen_keys: set[str] = set()
         for idx, row in enumerate(items_df.to_dicts(), start=1):
             ikey = str(row.get(imap.get("item_key", "")) or f"ITEM-{idx}").strip()
+            if ikey in seen_keys:
+                continue
             seen_keys.add(ikey)
             raw_tags = str(row.get(imap.get("tags", "")) or "").strip()
             tags = [t.strip() for t in re.split(r"[|,;/]", raw_tags) if t.strip()]
-            ext = {
-                mkey: (int(row[col]) if isinstance(row[col], int) else float(row[col]))
-                for col, mkey in ext_col_map.items()
-                if isinstance(row.get(col), (int, float))
-            }
+            ext: dict[str, int | float] = {}
+            for col, mkey in ext_col_map.items():
+                val = row.get(col)
+                if (
+                    isinstance(val, (int, float))
+                    and not isinstance(val, bool)
+                    and math.isfinite(float(val))
+                ):
+                    ext[mkey] = int(val) if isinstance(val, int) else float(val)
             items.append(
                 ContentItem(
                     item_key=ikey,

@@ -24,7 +24,7 @@ from app.logging import (
 
 logger = get_logger(__name__)
 
-MessageHandler = Callable[[dict[str, Any]], Awaitable[None]]
+MessageHandler = Callable[[dict[str, Any], bool], Awaitable[None]]
 DeadLetterHandler = Callable[[str, dict[str, Any], str, str, int], Awaitable[None]]
 
 
@@ -75,13 +75,14 @@ class MqConsumer:
     ) -> None:
         restore_trace_from_headers(incoming.headers)
         attempt = int((incoming.headers or {}).get("x-attempt") or 1)
+        is_final = attempt >= self._max_attempts
         payload: dict[str, Any] = {}
         try:
             payload = json.loads(incoming.body.decode("utf-8"))
-            await handler(payload)
+            await handler(payload, is_final)
             await incoming.ack()
         except TransientError as exc:
-            if attempt < self._max_attempts:
+            if not is_final:
                 await self._send_retry(topology, routing_key, payload, attempt + 1)
             else:
                 await self._send_dead(topology, routing_key, payload, exc, attempt)

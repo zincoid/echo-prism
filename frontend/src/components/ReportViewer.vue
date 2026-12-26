@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CheckCircle,
   Lightbulb,
+  Loader2,
   ShieldCheck,
   ThumbsDown,
   ThumbsUp,
+  XCircle,
 } from "lucide-vue-next";
 import type { AnalysisTaskRecord } from "../types/domain";
 import { useWorkbenchStore } from "../stores/workbench";
@@ -220,6 +222,29 @@ function pct(val: number | undefined): string {
           {{ rIdx + 1 }}. {{ rec }}
         </li>
       </ul>
+    </div>
+  </div>
+
+  <div
+    v-else-if="task.status === 'failed'"
+    class="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-5 text-xs text-rose-200 space-y-1.5"
+  >
+    <div class="font-semibold text-sm flex items-center gap-2 text-rose-300">
+      <XCircle class="w-4 h-4 shrink-0" />
+      归因任务执行失败
+    </div>
+    <p class="text-rose-200/90 leading-relaxed break-words">
+      {{ task.error_message || "任务在异步消费阶段中止，请检查模型密钥配置或后端死信台账。" }}
+    </p>
+  </div>
+
+  <div
+    v-else
+    class="rounded-2xl border border-slate-800 bg-slate-900/50 py-14 px-6 text-center text-xs text-slate-400 flex flex-col items-center gap-2.5"
+  >
+    <Loader2 class="w-5 h-5 animate-spin text-sky-400" />
+    <div>
+      正在执行假设规划、只读 SQL 沙箱聚合与混合语义检索（当前阶段：<span class="font-mono text-sky-300">{{ task.current_stage }}</span>）...
     </div>
   </div>
 </template>

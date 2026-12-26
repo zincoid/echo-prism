@@ -105,18 +105,19 @@ class AgentNodes:
 
     async def investigator(self, state: AgentState) -> dict[str, Any]:
         t0 = time.perf_counter()
+        budget_left = state["tool_steps"] < self.max_tool_steps
+        active_tools = self.tools if budget_left else []
         ai_msg, usage = await self._llm.invoke_with_tools(
-            messages=state["messages"], tools=self.tools
+            messages=state["messages"], tools=active_tools
         )
-        has_calls = isinstance(ai_msg, AIMessage) and bool(ai_msg.tool_calls)
-        can_continue = has_calls and state["tool_steps"] < self.max_tool_steps
+        can_continue = isinstance(ai_msg, AIMessage) and bool(ai_msg.tool_calls) and budget_left
         elapsed = int((time.perf_counter() - t0) * 1000)
         prev = state["node_durations_ms"].get("investigator", 0)
         return {
             "messages": [ai_msg],
             "token_usage": _merge_usage(state["token_usage"], usage),
             "node_durations_ms": {**state["node_durations_ms"], "investigator": prev + elapsed},
-            "resume_target": "investigator" if can_continue else "synthesizer",
+            "resume_target": "tools" if can_continue else "synthesizer",
         }
 
     async def tools_node(self, state: AgentState) -> dict[str, Any]:

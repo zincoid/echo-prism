@@ -26,9 +26,9 @@ StepCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 def _route_from_start(
     state: AgentState,
-) -> Literal["planner", "investigator", "synthesizer", "critic"]:
+) -> Literal["planner", "investigator", "tools", "synthesizer", "critic"]:
     target = state.get("resume_target", "planner")
-    if target in {"investigator", "synthesizer", "critic"}:
+    if target in {"investigator", "tools", "synthesizer", "critic"}:
         return target  # type: ignore[return-value]
     return "planner"
 

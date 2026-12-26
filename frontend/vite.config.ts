@@ -8,9 +8,14 @@ export default defineConfig({
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
-        manualChunks: {
-          echarts: ["echarts"],
-          vendor: ["vue", "pinia", "marked", "dompurify", "lucide-vue-next"],
+        manualChunks(id) {
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) {
+            return "echarts";
+          }
+          if (id.includes("node_modules")) {
+            return "vendor";
+          }
+          return undefined;
         },
       },
     },

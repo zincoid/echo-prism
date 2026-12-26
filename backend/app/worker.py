@@ -19,13 +19,13 @@ async def run_worker() -> None:
     configure_logging(settings.log_level, json_logs=settings.app_env == "production")
     container = AppContainer(settings)
 
-    async def _handle_ingest(payload: dict[str, Any]) -> None:
+    async def _handle_ingest(payload: dict[str, Any], final_attempt: bool) -> None:
         dataset_id = int(payload["dataset_id"])
-        await container.dataset_service.process_ingestion(dataset_id)
+        await container.dataset_service.process_ingestion(dataset_id, final_attempt=final_attempt)
 
-    async def _handle_analyze(payload: dict[str, Any]) -> None:
+    async def _handle_analyze(payload: dict[str, Any], final_attempt: bool) -> None:
         task_id = str(payload["task_id"])
-        await container.analysis_service.execute_task(task_id)
+        await container.analysis_service.execute_task(task_id, final_attempt=final_attempt)
 
     consumer = MqConsumer(
         settings.rabbitmq_url,

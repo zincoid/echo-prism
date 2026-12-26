@@ -1,6 +1,7 @@
 """Dataset aggregate repository encapsulating single-transaction ingestion persistence."""
 
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.dataset import (
@@ -13,6 +14,7 @@ from app.domain.dataset import (
     MetricDefinition,
     SourceSpec,
 )
+from app.domain.errors import ValidationFailedError
 from app.infra.db.models import (
     ContentItemModel,
     DatasetModel,
@@ -53,11 +55,7 @@ class DatasetRepository:
             return _to_summary(row) if row else None
 
     async def create_pending(
-        self,
-        *,
-        user_id: int,
-        spec: SourceSpec,
-        content_hash: str,
+        self, *, user_id: int, spec: SourceSpec, content_hash: str
     ) -> DatasetSummary:
         async with self._session_factory() as session:
             entity = DatasetModel(
@@ -75,7 +73,14 @@ class DatasetRepository:
                 status=DatasetStatus.PENDING.value,
             )
             session.add(entity)
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                existing = await self.find_active_by_hash(user_id, content_hash)
+                if existing is not None:
+                    return existing
+                raise
             await session.refresh(entity)
             return _to_summary(entity)
 
@@ -137,15 +142,8 @@ class DatasetRepository:
         clusters: list[FeedbackCluster],
     ) -> DatasetSummary:
         async with self._session_factory() as session:
-            await session.execute(
-                delete(ContentItemModel).where(ContentItemModel.dataset_id == dataset_id)
-            )
-            await session.execute(
-                delete(FeedbackItemModel).where(FeedbackItemModel.dataset_id == dataset_id)
-            )
-            await session.execute(
-                delete(FeedbackClusterModel).where(FeedbackClusterModel.dataset_id == dataset_id)
-            )
+            for model in (ContentItemModel, FeedbackItemModel, FeedbackClusterModel):
+                await session.execute(delete(model).where(model.dataset_id == dataset_id))
 
             session.add_all(
                 [ContentItemModel(dataset_id=dataset_id, **item.model_dump()) for item in items]
@@ -204,13 +202,19 @@ class DatasetRepository:
 
     async def reset_for_replay(self, dataset_id: int) -> bool:
         async with self._session_factory() as session:
-            res = await session.execute(
-                update(DatasetModel)
-                .where(DatasetModel.id == dataset_id)
-                .values(status=DatasetStatus.PENDING.value, error_message=None)
-            )
-            await session.commit()
-            return bool(res.rowcount)
+            try:
+                res = await session.execute(
+                    update(DatasetModel)
+                    .where(DatasetModel.id == dataset_id)
+                    .values(status=DatasetStatus.PENDING.value, error_message=None)
+                )
+                await session.commit()
+                return bool(res.rowcount)
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ValidationFailedError(
+                    "An active dataset with the same content fingerprint already exists"
+                ) from exc
 
     async def delete_dataset(self, dataset_id: int, *, user_id: int) -> bool:
         async with self._session_factory() as session:

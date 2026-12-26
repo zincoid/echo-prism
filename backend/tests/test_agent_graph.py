@@ -6,6 +6,8 @@ from typing import Any, TypeVar
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
+from app.agent.catalog import EvidenceCatalog
+from app.agent.charts import build_echarts_from_intents
 from app.agent.followup import FollowupAnswerDraft, GroundedFollowupRunner
 from app.agent.graph import AttributionGraphRunner
 from app.agent.nodes import PlanDraft, ReportDraft
@@ -237,8 +239,10 @@ class ScriptedAgentLLM:
             return verdict, TokenUsage(total_tokens=45)  # type: ignore[return-value]
         if schema is FollowupAnswerDraft:
             ans = FollowupAnswerDraft(
-                answer="主评点赞达 428 次 [C1]，楼中楼测试员指出关闭头部追踪可恢复续航 [R1]。",
-                citation_ids=["C1", "R1"],
+                answer=(
+                    "主评点赞达 428 次 [C1] [M999]，楼中楼测试员指出关闭头部追踪可恢复续航 [R1]。"
+                ),
+                citation_ids=["C1", "M999"],
             )
             return ans, TokenUsage(total_tokens=60)  # type: ignore[return-value]
         return schema.model_validate({}), TokenUsage(total_tokens=10)
@@ -299,6 +303,23 @@ async def test_langgraph_cyclic_critic_loop_verifier_and_crash_resume() -> None:
     assert "planner" not in resumed_nodes
     assert "C1" in resumed_report.evidence_map
 
+    # Verify crash-resume right after investigator tool_calls routes to tools (never 400-crashing)
+    inv_ckpt = next(ckpt for name, ckpt in captured_checkpoints if name == "investigator")
+    assert inv_ckpt["resume_target"] == "tools"
+    tool_resume_nodes: list[str] = []
+
+    async def _on_tool_resume(node_name: str, _: dict[str, Any]) -> None:
+        tool_resume_nodes.append(node_name)
+
+    await runner.run(
+        reader=reader,
+        user_goal="为什么播放量高但负面评论多？",
+        mode=AnalysisMode.ATTRIBUTION,
+        checkpoint=inv_ckpt,
+        on_step=_on_tool_resume,
+    )
+    assert tool_resume_nodes[0] == "tools"
+
 
 async def test_grounded_followup_reuses_catalog_without_id_collision() -> None:
     reader = InMemoryAnalyticsReader()
@@ -345,3 +366,38 @@ async def test_grounded_followup_reuses_catalog_without_id_collision() -> None:
     assert "R1" in turn.new_evidence
     assert "R1" in updated_report.evidence_map
     assert "C1" in updated_report.evidence_map
+    assert "[M999]" not in turn.answer
+    assert "M999" not in turn.citation_ids
+    assert "R1" in turn.citation_ids
+
+
+async def test_overview_summary_numbers_and_fallback_chart_selection() -> None:
+    reader = InMemoryAnalyticsReader()
+    catalog = EvidenceCatalog()
+    catalog.register_overview(await reader.get_overview())
+
+    report, stripped, num_warns = catalog.verify_and_ground_report(
+        resolved_mode=AnalysisMode.SENTIMENT,
+        headline="全局基线检验",
+        executive_summary="总曝光 482000，原始反馈 120 条 [S1]。",
+        key_takeaways=[],
+        sections=[
+            ReportSection(
+                heading="基线核对",
+                claim="该作品总曝光达 482000，原始评论 120 条，有效评论 100 条 [S1]。",
+                citation_ids=["S1"],
+            )
+        ],
+        action_recommendations=[],
+        limitations=[],
+        chart_intents=[],
+    )
+    assert stripped == 0
+    assert num_warns == 0
+    assert not report.verification_warnings
+
+    charts, chart_warns = build_echarts_from_intents([], catalog)
+    assert not chart_warns
+    assert len(charts) == 1
+    assert charts[0].option["xAxis"]["data"] == ["降噪续航缩水", "低频降噪舒适"]
+    assert charts[0].option["series"][0]["data"] == [55.0, 30.0]

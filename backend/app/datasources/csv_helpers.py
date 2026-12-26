@@ -122,10 +122,33 @@ def parse_timestamp(val: Any) -> datetime | None:
         return None
 
 
+_MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+_RESERVED_ITEM_COLS = frozenset(
+    {
+        "id",
+        "dataset_id",
+        "item_key",
+        "headline",
+        "body_text",
+        "author_name",
+        "published_at",
+        "tags",
+        "view_count",
+        "like_count",
+        "share_count",
+        "comment_count",
+        "ext_metrics",
+    }
+)
+
+
 def extract_csv_tables(raw_bytes: bytes, filename: str) -> tuple[pl.DataFrame | None, pl.DataFrame]:
     if filename.lower().endswith(".zip") or raw_bytes[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                total_uncompressed = sum(info.file_size for info in zf.infolist())
+                if total_uncompressed > _MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise ValidationFailedError("Uncompressed ZIP content exceeds 50MB safety cap")
                 csv_names = [
                     n
                     for n in zf.namelist()
@@ -155,13 +178,24 @@ def infer_ext_metrics(
 ) -> tuple[list[MetricDefinition], dict[str, str]]:
     defs: list[MetricDefinition] = []
     col_to_key: dict[str, str] = {}
+    used_keys: set[str] = set(_RESERVED_ITEM_COLS)
+    seq = 1
     for col, dtype in zip(items_df.columns, items_df.dtypes, strict=False):
         if col in mapped_cols or not dtype.is_numeric():
             continue
         slug = re.sub(r"[^a-z0-9_]+", "_", col.strip().lower()).strip("_")
-        if not slug or not slug[0].isalpha():
-            slug = f"m_{slug}" if slug else "metric_val"
-        key = slug[:48]
+        if not slug:
+            slug = f"metric_{seq}"
+            seq += 1
+        elif not slug[0].isalpha() or len(slug) < 2:
+            slug = f"m_{slug}"
+        base_key = slug[:42]
+        key = base_key
+        suffix = 2
+        while key in used_keys:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+        used_keys.add(key)
         vtype = "int" if dtype.is_integer() else "float"
         defs.append(MetricDefinition(key=key, label=col, value_type=vtype))
         col_to_key[col] = key

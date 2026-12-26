@@ -27,6 +27,7 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "set_config",
         "current_setting",
         "query_to_xml",
+        "generate_series",
     }
 )
 _DISALLOWED_NODES = (
@@ -44,23 +45,28 @@ _DISALLOWED_NODES = (
 )
 
 
+_BASE_ITEM_COLS = (
+    "item_key",
+    "headline",
+    "author_name",
+    "published_at",
+    "tags",
+    "view_count",
+    "like_count",
+    "share_count",
+    "comment_count",
+)
+
+
 def _build_items_cte_sql(metrics: list[MetricDefinition]) -> str:
-    cols = [
-        "item_key",
-        "headline",
-        "author_name",
-        "published_at",
-        "tags",
-        "view_count",
-        "like_count",
-        "share_count",
-        "comment_count",
-    ]
+    cols = list(_BASE_ITEM_COLS)
+    seen = set(_BASE_ITEM_COLS)
     for metric in metrics:
-        if not _METRIC_KEY_RE.fullmatch(metric.key):
+        if not _METRIC_KEY_RE.fullmatch(metric.key) or metric.key in seen:
             continue
+        seen.add(metric.key)
         pg_type = "bigint" if metric.value_type == "int" else "double precision"
-        cols.append(f"COALESCE((ext_metrics ->> '{metric.key}')::{pg_type}, 0) AS {metric.key}")
+        cols.append(f"COALESCE((ext_metrics ->> '{metric.key}')::{pg_type}, 0) AS \"{metric.key}\"")
     projection = ", ".join(cols)
     return f"SELECT {projection} FROM content_items WHERE dataset_id = :dataset_id"
 

@@ -63,12 +63,14 @@ class EvidenceCatalog:
         ] or [
             {"sentiment": k, "feedback_count": v} for k, v in snapshot.stats.sentiment_dist.items()
         ]
+        total_views = sum(it.view_count for it in snapshot.items)
         item = EvidenceItem(
             evidence_id=eid,
             kind=EvidenceKind.OVERVIEW,
             title=f"数据集全局基线：{snapshot.dataset_name}",
             summary=(
-                f"内容数={snapshot.stats.item_count}，原始反馈={snapshot.stats.raw_feedback_count}，"
+                f"内容数={snapshot.stats.item_count}，总曝光={total_views}，"
+                f"原始反馈={snapshot.stats.raw_feedback_count}，"
                 f"去重有效={snapshot.stats.unique_feedback_count}，"
                 f"刷屏折叠率={snapshot.stats.spam_fold_ratio:.1%}"
             ),

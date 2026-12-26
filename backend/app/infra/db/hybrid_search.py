@@ -40,10 +40,10 @@ def build_hybrid_search_query(
         bind["qtext"] = qtext
         bind["qlike"] = _escape_like(qtext)
         sql = f"""
-        WITH base AS (SELECT * FROM feedback_items WHERE {where_sql}),
-        vec_top AS (
+        WITH vec_top AS (
             SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> CAST(:qvec AS vector)) AS r_vec
-            FROM base WHERE embedding IS NOT NULL
+            FROM feedback_items
+            WHERE {where_sql} AND embedding IS NOT NULL
             ORDER BY embedding <=> CAST(:qvec AS vector) LIMIT :pool_lim
         ),
         txt_top AS (
@@ -51,8 +51,9 @@ def build_hybrid_search_query(
                 ORDER BY (CASE WHEN clean_text ILIKE :qlike ESCAPE '\\' THEN 0.5 ELSE 0.0 END
                           + similarity(clean_text, :qtext)) DESC, like_count DESC
             ) AS r_txt
-            FROM base
-            WHERE clean_text ILIKE :qlike ESCAPE '\\' OR similarity(clean_text, :qtext) > 0.08
+            FROM feedback_items
+            WHERE {where_sql}
+              AND (clean_text ILIKE :qlike ESCAPE '\\' OR similarity(clean_text, :qtext) > 0.08)
             LIMIT :pool_lim
         ),
         fused AS (
@@ -61,7 +62,7 @@ def build_hybrid_search_query(
                    + COALESCE(1.0 / (60 + t.r_txt), 0.0) AS rrf
             FROM vec_top v FULL OUTER JOIN txt_top t ON v.id = t.id
         )
-        SELECT b.* FROM fused f JOIN base b ON b.id = f.id
+        SELECT b.* FROM fused f JOIN feedback_items b ON b.id = f.id
         ORDER BY f.rrf DESC, b.like_count DESC LIMIT :lim
         """
         return sql, bind

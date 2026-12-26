@@ -17,16 +17,23 @@ def _num(val: Any) -> float:
         return 0.0
 
 
+def _is_numeric_col(col: str, rows: list[dict[str, Any]]) -> bool:
+    for row in rows:
+        val = row.get(col)
+        if val is None:
+            continue
+        return isinstance(val, (int, float)) and not isinstance(val, bool)
+    return False
+
+
 def _build_single_option(intent: ChartIntent, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not rows:
         return None
     available_cols = list(rows[0].keys())
     x_col = intent.x_field if intent.x_field in available_cols else available_cols[0]
-    y_cols = [c for c in intent.y_fields if c in available_cols]
+    y_cols = [c for c in intent.y_fields if c in available_cols and _is_numeric_col(c, rows)]
     if not y_cols:
-        numeric_cols = [
-            c for c in available_cols if c != x_col and isinstance(rows[0].get(c), (int, float))
-        ]
+        numeric_cols = [c for c in available_cols if c != x_col and _is_numeric_col(c, rows)]
         if not numeric_cols:
             return None
         y_cols = numeric_cols[:2]
@@ -106,15 +113,21 @@ def build_echarts_from_intents(
     if not charts:
         for ev in catalog.all_items().values():
             if ev.kind in {EvidenceKind.OVERVIEW, EvidenceKind.SQL} and len(ev.rows) >= 2:
-                cols = ev.columns
-                if len(cols) >= 2:
+                cols = ev.columns or list(ev.rows[0].keys())
+                str_cols = [c for c in cols if not _is_numeric_col(c, ev.rows)]
+                num_cols = [
+                    c for c in cols if _is_numeric_col(c, ev.rows) and not c.endswith("_id")
+                ]
+                x_pick = str_cols[0] if str_cols else cols[0]
+                y_picks = [c for c in num_cols if c != x_pick][:2]
+                if y_picks:
                     fallback_intent = ChartIntent(
                         chart_id="chart_baseline",
                         title=ev.title,
                         chart_type="bar",
                         source_evidence_id=ev.evidence_id,
-                        x_field=cols[0],
-                        y_fields=[cols[1]],
+                        x_field=x_pick,
+                        y_fields=y_picks,
                     )
                     opt = _build_single_option(fallback_intent, ev.rows)
                     if opt is not None:

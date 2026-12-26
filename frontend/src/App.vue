@@ -195,7 +195,7 @@ async function submitAnalysis(): Promise<void> {
                   ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
                   : 'border-slate-800 bg-slate-950 text-slate-400'
               "
-              @click="store.currentTask = t"
+              @click="store.selectTask(t)"
             >
               {{ t.user_goal }}
             </button>

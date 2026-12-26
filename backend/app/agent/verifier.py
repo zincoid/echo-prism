@@ -18,10 +18,16 @@ def _collect_evidence_numbers(ev: EvidenceItem) -> list[float]:
     nums: list[float] = []
     if ev.like_count is not None:
         nums.append(float(ev.like_count))
+    for match in re.finditer(r"\d+(?:\.\d+)?", ev.summary or ""):
+        nums.append(float(match.group(0)))
     for row in ev.rows:
         for val in row.values():
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 nums.append(float(val))
+    for rep in ev.thread_replies:
+        lcnt = rep.get("like_count")
+        if isinstance(lcnt, (int, float)) and not isinstance(lcnt, bool):
+            nums.append(float(lcnt))
     return nums
 
 

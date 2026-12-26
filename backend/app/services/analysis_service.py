@@ -17,7 +17,12 @@ from app.domain.analysis import (
     TaskStatus,
 )
 from app.domain.dataset import DatasetStatus, DatasetSummary
-from app.domain.errors import PermanentError, ResourceNotFoundError, ValidationFailedError
+from app.domain.errors import (
+    PermanentError,
+    ResourceNotFoundError,
+    TransientError,
+    ValidationFailedError,
+)
 from app.domain.ports import AnalyticsReader, LLMGateway
 from app.infra.db.dataset_repo import DatasetRepository
 from app.infra.db.task_repo import TaskRepository
@@ -28,14 +33,8 @@ from app.infra.redis.pubsub import EventBroadcaster
 from app.infra.redis.rate_limit import SlidingWindowRateLimiter
 from app.logging import bind_trace_context
 
-TERMINAL_STATUSES = frozenset(
-    {
-        TaskStatus.COMPLETED,
-        TaskStatus.COMPLETED_WITH_WARNINGS,
-        TaskStatus.BUDGET_EXHAUSTED,
-        TaskStatus.FAILED,
-    }
-)
+DONE_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.COMPLETED_WITH_WARNINGS})
+TERMINAL_STATUSES = DONE_STATUSES | {TaskStatus.BUDGET_EXHAUSTED, TaskStatus.FAILED}
 ReaderFactory = Callable[[DatasetSummary], AnalyticsReader]
 
 
@@ -95,7 +94,6 @@ class AnalysisService:
         if len(goal_clean) < 4:
             raise ValidationFailedError("Analysis goal must be at least 4 characters")
         await self._require_ready_dataset(dataset_id, user_id=user_id)
-
         digest = _goal_digest(goal_clean)
         async with self._redis.lock(f"task:{user_id}:{dataset_id}:{mode.value}:{digest}"):
             if not force_refresh:
@@ -103,11 +101,11 @@ class AnalysisService:
                     dataset_id=dataset_id, user_id=user_id, mode=mode, goal_digest=digest
                 )
                 if hit is not None:
-                    done = hit.status in {TaskStatus.COMPLETED, TaskStatus.COMPLETED_WITH_WARNINGS}
-                    return hit, done
+                    return hit, hit.status in DONE_STATUSES
             await self._rate_limiter.check_or_raise(scope="analysis_submit", user_id=user_id)
+            tid = str(uuid.uuid4())
             task = await self._tasks.create_task(
-                task_id=str(uuid.uuid4()),
+                task_id=tid,
                 dataset_id=dataset_id,
                 user_id=user_id,
                 user_goal=goal_clean,
@@ -128,28 +126,28 @@ class AnalysisService:
     ) -> list[AnalysisTaskRecord]:
         return await self._tasks.list_by_dataset(dataset_id, user_id=user_id)
 
-    async def execute_task(self, task_id: str) -> AnalysisTaskRecord:
+    async def execute_task(self, task_id: str, *, final_attempt: bool = True) -> AnalysisTaskRecord:
         """Worker entrypoint executing LangGraph nodes with per-node checkpointing."""
         bind_trace_context(task_id=task_id)
         task = await self._tasks.get_task(task_id)
         if task is None:
             raise PermanentError(f"Task '{task_id}' does not exist")
-        if task.status in {TaskStatus.COMPLETED, TaskStatus.COMPLETED_WITH_WARNINGS}:
+        if task.status in DONE_STATUSES:
             return task
         dataset = await self._require_ready_dataset(task.dataset_id)
-
         checkpoint = await self._tasks.get_checkpoint(task_id)
         await self._emit(task_id, TaskStatus.RUNNING, "starting", "Starting LangGraph workflow")
 
         async def _on_step(node_name: str, ckpt: dict[str, Any]) -> None:
             await self._tasks.save_checkpoint(task_id, stage=node_name, checkpoint=ckpt)
-            detail = {
-                "tool_steps": ckpt.get("tool_steps", 0),
-                "critic_round": ckpt.get("critic_round", 0),
-                "evidence_count": len(ckpt.get("evidence_map") or {}),
-            }
             await self._emit(
-                task_id, TaskStatus.RUNNING, node_name, f"Finished {node_name}", detail
+                task_id,
+                TaskStatus.RUNNING,
+                node_name,
+                f"Finished {node_name}",
+                tool_steps=ckpt.get("tool_steps", 0),
+                critic_round=ckpt.get("critic_round", 0),
+                evidence_count=len(ckpt.get("evidence_map") or {}),
             )
 
         try:
@@ -167,6 +165,9 @@ class AnalysisService:
             await self._emit(task_id, status, "completed", "Attribution report ready")
             return done
         except Exception as exc:
+            if isinstance(exc, TransientError) and not final_attempt:
+                await self._emit(task_id, TaskStatus.RUNNING, "retrying", str(exc)[:300])
+                raise
             await self._tasks.fail_task(task_id, str(exc))
             await self._emit(task_id, TaskStatus.FAILED, "failed", str(exc)[:300])
             raise
@@ -175,20 +176,22 @@ class AnalysisService:
         self, task_id: str, *, user_id: int
     ) -> AsyncIterator[dict[str, Any]]:
         """Register Pub/Sub subscription BEFORE DB snapshot read to prevent race gaps."""
-        channel = EventBroadcaster.task_channel(task_id)
-        async with self._broadcaster.subscribe(channel) as queue:
-            snapshot = await self.get_task(task_id, user_id=user_id)
-            yield {"event": "snapshot", "data": snapshot.model_dump_json()}
-            if snapshot.status in TERMINAL_STATUSES:
-                return
-            while True:
-                raw = await asyncio.wait_for(queue.get(), timeout=300.0)
+        async with self._broadcaster.subscribe(EventBroadcaster.task_channel(task_id)) as queue:
+            cur = await self.get_task(task_id, user_id=user_id)
+            yield {"event": "snapshot", "data": cur.model_dump_json()}
+            while cur.status not in TERMINAL_STATUSES:
+                try:
+                    raw = await asyncio.wait_for(queue.get(), timeout=60.0)
+                except TimeoutError:
+                    cur = await self.get_task(task_id, user_id=user_id)
+                    if cur.status in TERMINAL_STATUSES:
+                        yield {"event": "completed", "data": cur.model_dump_json()}
+                    continue
                 evt = TaskProgressEvent.model_validate(raw)
                 yield {"event": "progress", "data": evt.model_dump_json()}
                 if evt.status in TERMINAL_STATUSES:
-                    final = await self.get_task(task_id, user_id=user_id)
-                    yield {"event": "completed", "data": final.model_dump_json()}
-                    return
+                    cur = await self.get_task(task_id, user_id=user_id)
+                    yield {"event": "completed", "data": cur.model_dump_json()}
 
     async def rate_task(self, task_id: str, *, user_id: int, rating: int) -> None:
         if rating not in {-1, 1}:
@@ -215,21 +218,15 @@ class AnalysisService:
         return turn
 
     async def _emit(
-        self,
-        task_id: str,
-        status: TaskStatus,
-        stage: str,
-        msg: str,
-        detail: dict[str, Any] | None = None,
+        self, task_id: str, status: TaskStatus, stage: str, msg: str, **detail: Any
     ) -> None:
         evt = TaskProgressEvent(
             task_id=task_id,
             status=status,
             stage=stage,
             message=msg,
-            detail=detail or {},
+            detail=detail,
             timestamp=datetime.now(UTC),
         )
-        await self._broadcaster.publish(
-            EventBroadcaster.task_channel(task_id), evt.model_dump(mode="json")
-        )
+        ch = EventBroadcaster.task_channel(task_id)
+        await self._broadcaster.publish(ch, evt.model_dump(mode="json"))

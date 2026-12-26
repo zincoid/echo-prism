@@ -19,6 +19,7 @@ const maxComments = ref(400);
 
 const uploadName = ref("");
 const selectedFile = ref<File | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
 const showMapping = ref(false);
 const mapRawText = ref("");
 const mapItemKey = ref("");
@@ -53,6 +54,9 @@ async function submitUpload(): Promise<void> {
   );
   selectedFile.value = null;
   uploadName.value = "";
+  if (fileInputRef.value) {
+    fileInputRef.value.value = "";
+  }
 }
 
 function statusBadgeClass(status: string): string {
@@ -115,6 +119,7 @@ function statusBadgeClass(status: string): string {
           class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
         />
         <input
+          ref="fileInputRef"
           type="file"
           accept=".csv,.zip"
           class="block w-full text-xs text-slate-400 file:mr-2 file:rounded-md file:border-0 file:bg-slate-800 file:px-2.5 file:py-1.5 file:text-xs file:text-slate-200 hover:file:bg-slate-700"

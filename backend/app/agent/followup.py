@@ -1,5 +1,6 @@
 """Grounded multi-turn follow-up Q&A reusing `tools.py` and the task's `EvidenceCatalog`."""
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -101,13 +102,27 @@ class GroundedFollowupRunner:
         usage = usage.add(final_usage)
 
         all_ev = catalog.all_items()
-        valid_cids = [c.strip("[] ") for c in draft.citation_ids if c.strip("[] ") in all_ev]
+        inline_cids: list[str] = []
+
+        def _clean_inline(match: re.Match[str]) -> str:
+            cid = match.group(1)
+            if cid in all_ev:
+                inline_cids.append(cid)
+                return f"[{cid}]"
+            return ""
+
+        clean_answer = re.sub(r"\[([SMCR]\d+)\]", _clean_inline, draft.answer).strip()
+        valid_cids: list[str] = []
+        for raw_cid in [*draft.citation_ids, *inline_cids]:
+            cid = raw_cid.strip("[] ")
+            if cid in all_ev and cid not in valid_cids:
+                valid_cids.append(cid)
         new_ev = {eid: ev for eid, ev in all_ev.items() if eid not in before_ids}
         updated_report = report.model_copy(update={"evidence_map": all_ev})
 
         turn = FollowupTurn(
             question=question,
-            answer=draft.answer,
+            answer=clean_answer,
             citation_ids=valid_cids,
             new_evidence=new_ev,
             created_at=datetime.now(UTC),
