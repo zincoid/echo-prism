@@ -1,0 +1,46 @@
+[
+  {
+    "case_id": "golden_01_attribution_gap",
+    "title": "高曝光高收藏下的续航负评反差归因",
+    "user_goal": "为什么 Air Buds Pro 3 首发曝光和收藏很高，但评论区负面评价集中？",
+    "requested_mode": "AUTO",
+    "expected_mode": "ATTRIBUTION",
+    "min_overall_score": 0.85,
+    "min_citation_precision": 0.95,
+    "min_numeric_consistency": 0.95,
+    "required_keywords": ["续航", "55"]
+  },
+  {
+    "case_id": "golden_02_topic_mining",
+    "title": "产品固件痛点与改进诉求挖掘",
+    "user_goal": "挖掘用户反馈里最集中的硬件或固件痛点与改进建议",
+    "requested_mode": "TOPIC_MINING",
+    "expected_mode": "TOPIC_MINING",
+    "min_overall_score": 0.85,
+    "min_citation_precision": 0.95,
+    "min_numeric_consistency": 0.95,
+    "required_keywords": ["降噪", "续航"]
+  },
+  {
+    "case_id": "golden_03_sentiment_diagnosis",
+    "title": "剔除刷屏后的真实口碑极性诊断",
+    "user_goal": "评估当前评论区的整体正负面情绪占比与典型代表观点",
+    "requested_mode": "SENTIMENT",
+    "expected_mode": "SENTIMENT",
+    "min_overall_score": 0.85,
+    "min_citation_precision": 0.95,
+    "min_numeric_consistency": 0.95,
+    "required_keywords": ["55", "30"]
+  },
+  {
+    "case_id": "golden_04_multi_item_comparison",
+    "title": "多内容作品互动转化与口碑横向对比",
+    "user_goal": "横向对比 POST-101 与 POST-102 两篇内容的曝光收藏表现及负面槽点差异",
+    "requested_mode": "AUTO",
+    "expected_mode": "COMPARISON",
+    "min_overall_score": 0.85,
+    "min_citation_precision": 0.95,
+    "min_numeric_consistency": 0.95,
+    "required_keywords": ["POST-101", "POST-102"]
+  }
+]
