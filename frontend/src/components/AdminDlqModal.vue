@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
-import { RotateCcw, ShieldAlert, X } from "lucide-vue-next";
+import { RotateCcw, ShieldAlert, Trash2, X } from "lucide-vue-next";
 import { useWorkbenchStore } from "../stores/workbench";
 
 const store = useWorkbenchStore();
@@ -29,24 +29,36 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown));
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="死信任务台账与一键重投"
+        aria-label="死信台账"
         class="w-full max-w-2xl rounded-2xl bg-white border border-slate-200/90 shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
       >
         <div
-          class="px-6 py-4 border-b border-slate-100 flex items-center justify-between"
+          class="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3"
         >
           <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <ShieldAlert class="w-4 h-4 text-amber-500" />
-            <span>死信任务台账与一键重投</span>
+            <span>死信台账</span>
           </div>
-          <button
-            type="button"
-            aria-label="关闭"
-            class="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0"
-            @click="closeModal"
-          >
-            <X class="w-4 h-4" />
-          </button>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              v-if="store.failedTasks.length > 0"
+              type="button"
+              :disabled="store.isBusy"
+              class="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 text-slate-600 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+              @click="store.clearDeadLetters()"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+              <span>清空</span>
+            </button>
+            <button
+              type="button"
+              aria-label="关闭"
+              class="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer shrink-0"
+              @click="closeModal"
+            >
+              <X class="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div class="flex-1 overflow-y-auto p-5 space-y-3 bg-[#F8FAFC]/60">

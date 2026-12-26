@@ -674,6 +674,23 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
+  async function clearDeadLetters(): Promise<void> {
+    clearError();
+    if (isDemoMode.value) {
+      failedTasks.value = [];
+      return;
+    }
+    isBusy.value = true;
+    try {
+      await apiClient.clearFailedTasks();
+      failedTasks.value = [];
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    } finally {
+      isBusy.value = false;
+    }
+  }
+
   function cleanupStreams(): void {
     if (stopSse) {
       stopSse();
@@ -736,5 +753,6 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     submitFollowup,
     openDlqDrawer,
     replayDeadLetter,
+    clearDeadLetters,
   };
 });

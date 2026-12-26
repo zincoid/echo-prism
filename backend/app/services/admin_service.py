@@ -66,6 +66,12 @@ class AdminService:
         _require_admin(actor)
         return await self._failed.list_recent(limit=limit)
 
+    async def clear_dead_letters(self, *, actor: UserAccount) -> int:
+        _require_admin(actor)
+        deleted = await self._failed.clear_all()
+        logger.info("dead_letters_cleared", deleted=deleted)
+        return deleted
+
     async def replay_dead_letter(self, *, actor: UserAccount, failed_id: int) -> FailedTaskRecord:
         _require_admin(actor)
         entry = await self._failed.get_by_id(failed_id)

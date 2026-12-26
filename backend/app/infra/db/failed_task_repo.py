@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.analysis import FailedTaskRecord
@@ -73,3 +73,9 @@ class FailedTaskRepository:
                 .values(status="replayed")
             )
             await session.commit()
+
+    async def clear_all(self) -> int:
+        async with self._session_factory() as session:
+            res = await session.execute(delete(FailedTaskModel))
+            await session.commit()
+            return int(res.rowcount or 0)

@@ -191,6 +191,11 @@ class StubContainer:
         items = await self.list_dead_letters(actor=actor)
         return items[0].model_copy(update={"id": failed_id, "status": "replayed"})
 
+    async def clear_dead_letters(self, *, actor: UserAccount) -> int:
+        if actor.role != UserRole.ADMIN:
+            raise AuthorizationError()
+        return 1
+
 
 async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
     settings = Settings()
@@ -251,6 +256,9 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
         dlq_replay = await client.post("/api/v1/admin/failed-tasks/7/replay")
         assert dlq_replay.status_code == 200
         assert dlq_replay.json()["status"] == "replayed"
+
+        dlq_clear = await client.delete("/api/v1/admin/failed-tasks")
+        assert dlq_clear.status_code == 204
 
         cancel_task = await client.post("/api/v1/tasks/task-001/cancel")
         assert cancel_task.status_code == 200

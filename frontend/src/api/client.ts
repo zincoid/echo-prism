@@ -271,4 +271,10 @@ export const apiClient = {
       { method: "POST" }
     );
   },
+
+  async clearFailedTasks(): Promise<void> {
+    return apiFetch<void>("/api/v1/admin/failed-tasks", {
+      method: "DELETE",
+    });
+  },
 };

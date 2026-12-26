@@ -1,6 +1,6 @@
 """Administrative dead-letter inspection and one-click replay HTTP routes."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import AppContainer, get_container, require_admin_user
 from app.domain.analysis import FailedTaskRecord
@@ -25,3 +25,11 @@ async def replay_failed_task(
     container: AppContainer = Depends(get_container),
 ) -> FailedTaskRecord:
     return await container.admin_service.replay_dead_letter(actor=admin, failed_id=failed_id)
+
+
+@router.delete("/failed-tasks", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_failed_tasks(
+    admin: UserAccount = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> None:
+    await container.admin_service.clear_dead_letters(actor=admin)
