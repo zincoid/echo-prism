@@ -49,6 +49,13 @@ function onProseClick(event: MouseEvent): void {
 function pct(val: number | undefined): string {
   return `${((val ?? 0) * 100).toFixed(0)}%`;
 }
+
+function formatLimitations(items: string[]): string {
+  const cleaned = items
+    .map((item) => item.trim().replace(/[。；;]+$/u, ""))
+    .filter(Boolean);
+  return cleaned.length > 0 ? `${cleaned.join("；")}。` : "";
+}
 </script>
 
 <template>
@@ -260,14 +267,14 @@ function pct(val: number | undefined): string {
       </section>
     </div>
 
-    <!-- Actionable Recommendations -->
+    <!-- Opt-in Recommendations -->
     <div
       v-if="task.report.action_recommendations.length > 0"
       class="rounded-2xl bg-emerald-50/60 border border-emerald-200/80 p-6"
     >
       <h3 class="text-sm font-semibold text-emerald-900 flex items-center gap-2 mb-3.5">
         <Lightbulb class="w-4 h-4 text-emerald-600" />
-        可执行改进建议
+        延伸建议
       </h3>
       <ol class="space-y-2.5">
         <li
@@ -280,7 +287,7 @@ function pct(val: number | undefined): string {
           >
             {{ rIdx + 1 }}
           </span>
-          <span>{{ rec }}</span>
+          <span v-html="renderGroundedMarkdown(rec)"></span>
         </li>
       </ol>
     </div>
@@ -290,7 +297,10 @@ function pct(val: number | undefined): string {
       v-if="task.report.limitations.length > 0"
       class="px-1 text-xs text-slate-400 leading-relaxed"
     >
-      数据范围与局限：{{ task.report.limitations.join("；") }}
+      <span>数据范围与局限：</span>
+      <span
+        v-html="renderGroundedMarkdown(formatLimitations(task.report.limitations))"
+      ></span>
     </p>
   </div>
 

@@ -26,7 +26,13 @@ class ReportDraft(BaseModel):
     executive_summary: str = Field(min_length=20)
     key_takeaways: list[str] = Field(default_factory=list)
     sections: list[dom.ReportSection] = Field(min_length=1)
-    action_recommendations: list[str] = Field(default_factory=list)
+    action_recommendations: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Keep empty [] by default. Only populate when the User Goal explicitly asks for "
+            "suggestions, improvements, response strategies, or operational actions."
+        ),
+    )
     limitations: list[str] = Field(default_factory=list)
     chart_intents: list[dom.ChartIntent] = Field(default_factory=list)
 

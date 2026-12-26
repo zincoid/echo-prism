@@ -119,6 +119,8 @@ def verify_report_against_evidence(
 
     clean_summary, _ = _clean_text(executive_summary)
     clean_takeaways = [_clean_text(t)[0] for t in key_takeaways]
+    clean_recs = [_clean_text(r)[0] for r in action_recommendations]
+    clean_lims = [_clean_text(lim)[0] for lim in limitations]
     all_pool = [n for ev in evidence_items.values() for n in _collect_evidence_numbers(ev)]
 
     grounded_sections: list[ReportSection] = []
@@ -172,8 +174,8 @@ def verify_report_against_evidence(
         executive_summary=clean_summary,
         key_takeaways=clean_takeaways,
         sections=grounded_sections,
-        action_recommendations=action_recommendations,
-        limitations=limitations,
+        action_recommendations=clean_recs,
+        limitations=clean_lims,
         chart_intents=valid_intents,
         evidence_map=dict(evidence_items),
         verification_warnings=warnings,
