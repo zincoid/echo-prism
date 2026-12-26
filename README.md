@@ -93,7 +93,7 @@ echo-prism/
 │   ├── app/
 │   │   ├── domain/             # 纯领域模型、异常体系与 3 个核心 Protocol 端口
 │   │   ├── datasources/        # 多源适配器注册表、B站采集与 Polars CSV/ZIP 解析
-│   │   ├── pipeline/           # 刷屏折叠、微批打标、BGE 向量化与 scikit-learn 聚类
+│   │   ├── pipeline/           # 刷屏折叠、微批打标、语义向量化与 scikit-learn 聚类
 │   │   ├── agent/              # LangGraph 状态图、4 工具、硬核验器、ECharts 构建与追问
 │   │   ├── services/           # 四大业务编排服务 (Auth / Dataset / Analysis / Admin)
 │   │   ├── infra/              # db / redis / mq / llm 四大物理隔离驱动子包
@@ -117,7 +117,7 @@ npm install
 npm run dev
 ```
 
-浏览器访问 `http://localhost:5173/?demo`（或在登录页点击 **开启离线演示工作台**），即可直接体验多内容归因报告、ECharts 图表联动、证据抽屉溯源、多轮追问与死信台账重投交互。
+浏览器访问 `http://localhost:5173/?demo`（或在登录页点击 **体验离线演示**），即可直接体验多内容归因报告、ECharts 图表联动、证据抽屉溯源、多轮追问与死信台账重投交互。
 
 ### 方式二：完整全栈启动
 
