@@ -7,7 +7,23 @@ from app.domain.analysis import AnalysisMode, TokenUsage
 from app.domain.ports import LLMGateway
 
 _COMPARISON_HINTS = ("对比", "横评", "横向", "哪篇", "哪款", "差异", "compare", "vs")
-_MINING_HINTS = ("痛点", "槽点", "需求", "建议", "缺陷", "bug", "改进", "问题挖掘")
+_MINING_HINTS = (
+    "话题",
+    "主要内容",
+    "聊什么",
+    "讨论",
+    "争议",
+    "痛点",
+    "槽点",
+    "需求",
+    "诉求",
+    "建议",
+    "疑问",
+    "缺陷",
+    "bug",
+    "改进",
+    "挖掘",
+)
 _ATTRIBUTION_HINTS = ("归因", "为什么", "原因", "播放", "曝光", "转化", "互动率", "反差")
 
 
@@ -33,14 +49,20 @@ class ModeRouter:
         self._llm = llm
 
     async def resolve(
-        self, requested: AnalysisMode, user_goal: str, *, item_count: int = 1
+        self,
+        requested: AnalysisMode,
+        user_goal: str,
+        *,
+        item_count: int = 1,
+        dataset_context: str = "",
     ) -> tuple[AnalysisMode, TokenUsage]:
         if requested != AnalysisMode.AUTO:
             return requested, TokenUsage()
+        ctx_block = f"\n{dataset_context}" if dataset_context else ""
         try:
             decision, usage = await self._llm.generate_structured(
                 system_prompt=MODE_ROUTER_PROMPT,
-                user_prompt=f"Dataset item_count={item_count}\nUser goal: {user_goal}",
+                user_prompt=f"Dataset item_count={item_count}{ctx_block}\nUser goal: {user_goal}",
                 schema=ModeDecision,
                 fast=True,
             )

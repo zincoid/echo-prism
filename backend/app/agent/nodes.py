@@ -7,25 +7,13 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel, Field
 
+from app.agent import prompts
 from app.agent.catalog import EvidenceCatalog
 from app.agent.charts import build_echarts_from_intents
 from app.agent.modes import ModeRouter
-from app.agent.prompts import (
-    CRITIC_SYSTEM_PROMPT,
-    INVESTIGATOR_SYSTEM_PROMPT,
-    PLANNER_SYSTEM_PROMPT,
-    SYNTHESIZER_SYSTEM_PROMPT,
-)
 from app.agent.state import AgentState
 from app.agent.tools import build_analysis_tools
-from app.domain.analysis import (
-    AnalysisMode,
-    AnalysisReport,
-    ChartIntent,
-    CriticVerdict,
-    ReportSection,
-    TokenUsage,
-)
+from app.domain import analysis as dom
 from app.domain.ports import AnalyticsReader, LLMGateway
 
 
@@ -37,15 +25,14 @@ class ReportDraft(BaseModel):
     headline: str = Field(min_length=6)
     executive_summary: str = Field(min_length=20)
     key_takeaways: list[str] = Field(default_factory=list)
-    sections: list[ReportSection] = Field(min_length=1)
+    sections: list[dom.ReportSection] = Field(min_length=1)
     action_recommendations: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
-    chart_intents: list[ChartIntent] = Field(default_factory=list)
+    chart_intents: list[dom.ChartIntent] = Field(default_factory=list)
 
 
-def _merge_usage(current: dict[str, int], delta: TokenUsage) -> dict[str, int]:
-    cur = TokenUsage.model_validate(current).add(delta)
-    return cur.model_dump()
+def _merge_usage(current: dict[str, int], delta: dom.TokenUsage) -> dict[str, int]:
+    return dom.TokenUsage.model_validate(current).add(delta).model_dump()
 
 
 class AgentNodes:
@@ -61,6 +48,7 @@ class AgentNodes:
         max_tool_steps: int = 8,
         max_critic_rounds: int = 2,
     ) -> None:
+        self._reader = reader
         self._llm = llm
         self._router = ModeRouter(llm)
         self.catalog = catalog
@@ -72,24 +60,26 @@ class AgentNodes:
 
     async def planner(self, state: AgentState) -> dict[str, Any]:
         t0 = time.perf_counter()
-        req_mode = AnalysisMode(state["requested_mode"])
+        ctx = prompts.format_dataset_context(await self._reader.get_overview())
+        req_mode = dom.AnalysisMode(state["requested_mode"])
         resolved, u1 = await self._router.resolve(
-            req_mode, state["user_goal"], item_count=self._item_count
+            req_mode, state["user_goal"], item_count=self._item_count, dataset_context=ctx
         )
         playbook = ModeRouter.playbook(resolved)
         plan, u2 = await self._llm.generate_structured(
-            system_prompt=f"{PLANNER_SYSTEM_PROMPT}\nMode Playbook ({resolved.value}): {playbook}",
-            user_prompt=f"User Analytical Goal: {state['user_goal']}",
+            system_prompt=f"{prompts.PLANNER_SYSTEM_PROMPT}\nMode ({resolved.value}): {playbook}",
+            user_prompt=f"User Goal: {state['user_goal']}\n\nDataset Context:\n{ctx}",
             schema=PlanDraft,
         )
-        hyps_text = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(plan.hypotheses))
+        angles_text = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(plan.hypotheses))
         seed_messages = [
-            SystemMessage(content=f"{INVESTIGATOR_SYSTEM_PROMPT}\nMode Focus: {playbook}"),
+            SystemMessage(content=f"{prompts.INVESTIGATOR_SYSTEM_PROMPT}\nMode Focus: {playbook}"),
             HumanMessage(
                 content=(
                     f"User Goal: {state['user_goal']}\n"
-                    f"Hypotheses to test:\n{hyps_text}\n"
-                    "Start by calling `get_dataset_overview`."
+                    f"Investigation Angles:\n{angles_text}\n"
+                    "Start by calling `get_dataset_overview`, then balance SQL stats with "
+                    "verbatim quotes (`search_feedbacks` / `get_feedback_thread`)."
                 )
             ),
         ]
@@ -137,16 +127,16 @@ class AgentNodes:
 
     async def synthesizer(self, state: AgentState) -> dict[str, Any]:
         t0 = time.perf_counter()
-        mode = AnalysisMode(state["resolved_mode"])
+        mode = dom.AnalysisMode(state["resolved_mode"])
         digest = self.catalog.render_prompt_digest()
         user_prompt = (
             f"User Goal: {state['user_goal']}\n"
             f"Mode: {mode.value} — {ModeRouter.playbook(mode)}\n"
-            f"Hypotheses: {state['plan_hypotheses']}\n\n"
+            f"Internal Research Angles (do NOT output H1/H2 labels): {state['plan_hypotheses']}\n\n"
             f"Verified Evidence Catalog:\n{digest}"
         )
         draft, usage = await self._llm.generate_structured(
-            system_prompt=SYNTHESIZER_SYSTEM_PROMPT,
+            system_prompt=prompts.SYNTHESIZER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             schema=ReportDraft,
         )
@@ -162,7 +152,7 @@ class AgentNodes:
         """Pure deterministic Python node: citation backfill, numeric check, ECharts build."""
         t0 = time.perf_counter()
         draft = ReportDraft.model_validate(state["draft_report"] or {})
-        mode = AnalysisMode(state["resolved_mode"])
+        mode = dom.AnalysisMode(state["resolved_mode"])
         report, stripped, num_warns = self.catalog.verify_and_ground_report(
             resolved_mode=mode,
             headline=draft.headline,
@@ -192,18 +182,20 @@ class AgentNodes:
 
     async def critic(self, state: AgentState) -> dict[str, Any]:
         t0 = time.perf_counter()
-        report = AnalysisReport.model_validate(state["verified_report"])
+        report = dom.AnalysisReport.model_validate(state["verified_report"])
         next_round = state["critic_round"] + 1
         can_loop = next_round < self.max_critic_rounds and state["tool_steps"] < self.max_tool_steps
+        kinds = sorted({ev.kind.value for ev in report.evidence_map.values()})
         verdict, usage = await self._llm.generate_structured(
-            system_prompt=CRITIC_SYSTEM_PROMPT,
+            system_prompt=prompts.CRITIC_SYSTEM_PROMPT,
             user_prompt=(
                 f"User Goal: {state['user_goal']}\n"
                 f"Report Summary: {report.executive_summary}\n"
                 f"Sections: {[s.model_dump() for s in report.sections]}\n"
+                f"Evidence Kinds Collected: {kinds}\n"
                 f"Deterministic Verification Warnings: {report.verification_warnings}"
             ),
-            schema=CriticVerdict,
+            schema=dom.CriticVerdict,
             fast=True,
         )
         updates: dict[str, Any] = {

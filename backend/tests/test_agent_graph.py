@@ -141,6 +141,7 @@ class ScriptedAgentLLM:
     def __init__(self) -> None:
         self.tool_turn = 0
         self.critic_turn = 0
+        self.planner_prompts: list[str] = []
 
     async def invoke_with_tools(
         self, *, messages: Sequence[Any], tools: Sequence[Any]
@@ -188,6 +189,7 @@ class ScriptedAgentLLM:
         fast: bool = False,
     ) -> tuple[SchemaT, TokenUsage]:
         if schema is PlanDraft:
+            self.planner_prompts.append(user_prompt)
             return PlanDraft(hypotheses=["核查负面情感占比", "定位高赞续航痛点"]), TokenUsage(
                 total_tokens=50
             )  # type: ignore[return-value]
@@ -271,6 +273,9 @@ async def test_langgraph_cyclic_critic_loop_verifier_and_crash_resume() -> None:
     assert telemetry.critic_rounds == 2
     assert telemetry.stripped_citations >= 1
     assert scorecard.numeric_consistency == 1.0
+    assert llm.planner_prompts
+    assert "Air Buds Pro 3 首发体验" in llm.planner_prompts[0]
+    assert "降噪续航缩水" in llm.planner_prompts[0]
 
     # Verify START conditional crash-resume directly from synthesizer checkpoint
     synth_ckpt = next(
@@ -401,3 +406,61 @@ async def test_overview_summary_numbers_and_fallback_chart_selection() -> None:
     assert len(charts) == 1
     assert charts[0].option["xAxis"]["data"] == ["降噪续航缩水", "低频降噪舒适"]
     assert charts[0].option["series"][0]["data"] == [55.0, 30.0]
+
+
+async def test_verifier_handles_thousands_and_derived_sums_but_flags_fabricated() -> None:
+    catalog = EvidenceCatalog()
+    catalog.register_sql(
+        "各话题簇评论量与点赞份额",
+        SqlQueryResult(
+            executed_sql="SELECT topic, share_pct, like_share, likes FROM v_clusters",
+            columns=["topic", "share_pct", "like_share", "likes"],
+            rows=[
+                {"topic": "簇A", "share_pct": 34.13, "like_share": 9.37, "likes": 3464},
+                {"topic": "簇B", "share_pct": 17.88, "like_share": 30.39, "likes": 11230},
+                {"topic": "簇C", "share_pct": 11.92, "like_share": 26.31, "likes": 9724},
+            ],
+        ),
+    )
+
+    ok_report, stripped, num_warns = catalog.verify_and_ground_report(
+        resolved_mode=AnalysisMode.TOPIC_MINING,
+        headline="量赞结构对比",
+        executive_summary="前三话题合计占 63.93%，高赞两簇获 11,230 与 9,724 赞 [M1]。",
+        key_takeaways=[],
+        sections=[
+            ReportSection(
+                heading="核心占比与千分位数值",
+                claim=(
+                    "前三话题合计占比 63.93%，其中簇B与簇C点赞合计 20,954（占比 56.7%），"
+                    "单簇最高获赞 11,230 [M1]。"
+                ),
+                citation_ids=["M1"],
+            )
+        ],
+        action_recommendations=[],
+        limitations=[],
+        chart_intents=[],
+    )
+    assert stripped == 0
+    assert num_warns == 0
+    assert not ok_report.verification_warnings
+
+    bad_report, _, bad_warns = catalog.verify_and_ground_report(
+        resolved_mode=AnalysisMode.TOPIC_MINING,
+        headline="异常数值检验",
+        executive_summary="验证明显编造的数值会被拦截 [M1]。",
+        key_takeaways=[],
+        sections=[
+            ReportSection(
+                heading="伪造数据",
+                claim="未出现过的编造数值 88.8% 与 99,999 必须触发校验提醒 [M1]。",
+                citation_ids=["M1"],
+            )
+        ],
+        action_recommendations=[],
+        limitations=[],
+        chart_intents=[],
+    )
+    assert bad_warns == 2
+    assert len(bad_report.verification_warnings) == 2

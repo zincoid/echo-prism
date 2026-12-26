@@ -20,8 +20,9 @@ class ClusterTopicDraft(BaseModel):
 
 
 _CLUSTER_PROMPT = (
-    "Summarize this cluster of user feedback into a crisp `topic_label` (4-14 chars) "
-    "and a factual 1-2 sentence `topic_summary` capturing the core user viewpoint."
+    "请将这组评论聚类归纳为一个简洁的中文主题标签 `topic_label`（4-12个字，可保留 HoloLive/BGM "
+    "等必要专有名词，避免整段英文标题）以及一段 1-2 句的客观中文摘要 `topic_summary`，准确概括"
+    "该簇观众的真实讨论焦点或情绪。"
 )
 
 
@@ -103,7 +104,7 @@ class FeedbackClusterer:
         weight_count = sum(m.duplicate_weight for m in members)
         sent_dist = dict(Counter(m.sentiment.value for m in members))
         aspects = [m.aspect for m in members if m.aspect and m.aspect != "general"]
-        fallback_aspect = Counter(aspects).most_common(1)[0][0] if aspects else f"Topic #{cid + 1}"
+        fallback_aspect = Counter(aspects).most_common(1)[0][0] if aspects else f"主题 #{cid + 1}"
 
         sample_lines = "\n".join(
             f"- ({s.sentiment.value}, likes={s.like_count}) {(s.clean_text or s.raw_text)[:180]}"

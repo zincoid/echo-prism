@@ -28,7 +28,7 @@ const MODE_LABELS: Record<string, string> = {
   AUTO: "智能归因",
   SENTIMENT: "舆情口碑诊断",
   ATTRIBUTION: "传播互动归因",
-  TOPIC_MINING: "痛点需求挖掘",
+  TOPIC_MINING: "话题深度挖掘",
   COMPARISON: "多内容横向对比",
 };
 

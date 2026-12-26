@@ -11,19 +11,61 @@ from app.domain.analysis import (
 )
 
 _INLINE_ID_RE = re.compile(r"\[([SMCR]\d+)\]")
+_THOUSAND_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{2,}(?:\.\d+)?)(?![A-Za-z0-9_])")
+
+
+def _normalize_thousands(text: str) -> str:
+    return _THOUSAND_COMMA_RE.sub("", text)
+
+
+def _derive_column_aggregates(vals: list[float]) -> list[float]:
+    """Allow common derived totals, top-k sums, differences, and shares within one column."""
+    derived: list[float] = []
+    if len(vals) < 2:
+        return derived
+    total = sum(vals)
+    derived.append(total)
+    prefix = 0.0
+    for idx, val in enumerate(vals[:6]):
+        prefix += val
+        if idx >= 1:
+            derived.append(prefix)
+    head = vals[:10]
+    for i in range(len(head)):
+        for j in range(i + 1, len(head)):
+            derived.append(head[i] + head[j])
+            derived.append(abs(head[i] - head[j]))
+    tri = vals[:7]
+    for i in range(len(tri)):
+        for j in range(i + 1, len(tri)):
+            for k in range(j + 1, len(tri)):
+                derived.append(tri[i] + tri[j] + tri[k])
+    if total > 0 and all(v >= 0 for v in vals):
+        running = 0.0
+        for val in vals:
+            derived.append(val / total * 100.0)
+            running += val
+            derived.append(running / total * 100.0)
+    return derived
 
 
 def _collect_evidence_numbers(ev: EvidenceItem) -> list[float]:
     nums: list[float] = []
     if ev.like_count is not None:
         nums.append(float(ev.like_count))
-    for match in re.finditer(r"\d+(?:\.\d+)?", ev.summary or ""):
+    for match in re.finditer(r"\d+(?:\.\d+)?", _normalize_thousands(ev.summary or "")):
         nums.append(float(match.group(0)))
-    for row in ev.rows:
-        for val in row.values():
+    col_values: dict[str, list[float]] = {}
+    for row in ev.rows[:25]:
+        for col, val in row.items():
             if isinstance(val, (int, float)) and not isinstance(val, bool):
-                nums.append(float(val))
+                fval = float(val)
+                nums.append(fval)
+                if col != "id" and not col.endswith("_id"):
+                    col_values.setdefault(col, []).append(fval)
+    for vals in col_values.values():
+        nums.extend(_derive_column_aggregates(vals))
     for rep in ev.thread_replies:
         lcnt = rep.get("like_count")
         if isinstance(lcnt, (int, float)) and not isinstance(lcnt, bool):
@@ -103,7 +145,7 @@ def verify_report_against_evidence(
             n for cid in merged_ids for n in _collect_evidence_numbers(evidence_items[cid])
         ] or all_pool
         if cited_nums:
-            for match in _NUMBER_RE.finditer(claim_clean):
+            for match in _NUMBER_RE.finditer(_normalize_thousands(claim_clean)):
                 val = float(match.group(1))
                 if 2018 <= val <= 2035:
                     continue

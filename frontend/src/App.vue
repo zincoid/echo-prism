@@ -38,7 +38,7 @@ const MODES: { value: AnalysisMode; label: string }[] = [
   { value: "AUTO", label: "智能模式" },
   { value: "SENTIMENT", label: "舆情诊断" },
   { value: "ATTRIBUTION", label: "互动归因" },
-  { value: "TOPIC_MINING", label: "痛点挖掘" },
+  { value: "TOPIC_MINING", label: "话题深挖" },
   { value: "COMPARISON", label: "横向对比" },
 ];
 
