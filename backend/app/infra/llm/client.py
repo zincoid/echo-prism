@@ -1,0 +1,130 @@
+"""OpenAI-compatible LLMGateway built on `langchain-openai` with native Pydantic binding."""
+
+from collections.abc import Sequence
+from typing import Any, TypeVar
+
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from pydantic import BaseModel, SecretStr
+
+from app.config import Settings
+from app.domain.analysis import TokenUsage
+from app.domain.errors import PermanentError, TransientError
+from app.logging import get_logger
+
+logger = get_logger(__name__)
+SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+
+def _extract_usage(message: Any) -> TokenUsage:
+    meta = getattr(message, "usage_metadata", None) or {}
+    if isinstance(meta, dict) and meta:
+        prompt = int(meta.get("input_tokens") or 0)
+        completion = int(meta.get("output_tokens") or 0)
+        total = int(meta.get("total_tokens") or (prompt + completion))
+        return TokenUsage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    resp_meta = getattr(message, "response_metadata", None) or {}
+    token_usage = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
+    if isinstance(token_usage, dict):
+        prompt = int(token_usage.get("prompt_tokens") or 0)
+        completion = int(token_usage.get("completion_tokens") or 0)
+        total = int(token_usage.get("total_tokens") or (prompt + completion))
+        return TokenUsage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return TokenUsage()
+
+
+class OpenAICompatibleLLMGateway:
+    """Implements `LLMGateway` using SiliconFlow or OpenAI-compatible tiered endpoints."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        api_key = SecretStr(settings.llm_api_key or "sk-unconfigured")
+        self._reasoning = ChatOpenAI(
+            model=settings.llm_reasoning_model,
+            api_key=api_key,
+            base_url=settings.llm_base_url,
+            temperature=0.1,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+        )
+        self._fast = ChatOpenAI(
+            model=settings.llm_fast_model,
+            api_key=api_key,
+            base_url=settings.llm_base_url,
+            temperature=0.0,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+        )
+        self._embeddings = OpenAIEmbeddings(
+            model=settings.llm_embedding_model,
+            api_key=api_key,
+            base_url=settings.llm_base_url,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+            check_embedding_ctx_length=False,
+        )
+
+    def _ensure_key(self) -> None:
+        if not self._settings.llm_api_key:
+            raise PermanentError(
+                "LLM_API_KEY is not configured; set a valid OpenAI-compatible API key in .env"
+            )
+
+    async def generate_structured(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        schema: type[SchemaT],
+        fast: bool = False,
+    ) -> tuple[SchemaT, TokenUsage]:
+        self._ensure_key()
+        model = self._fast if fast else self._reasoning
+        runner = model.with_structured_output(schema, include_raw=True)
+        messages: list[BaseMessage] = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt),
+        ]
+        try:
+            outcome = await runner.ainvoke(messages)
+        except Exception as exc:
+            raise TransientError(f"LLM structured call failed: {exc}") from exc
+
+        if isinstance(outcome, dict):
+            parsed = outcome.get("parsed")
+            raw_msg = outcome.get("raw")
+            if isinstance(parsed, schema):
+                return parsed, _extract_usage(raw_msg)
+        if isinstance(outcome, schema):
+            return outcome, TokenUsage()
+        raise TransientError(f"LLM failed to produce valid {schema.__name__} payload")
+
+    async def invoke_with_tools(
+        self,
+        *,
+        messages: Sequence[Any],
+        tools: Sequence[Any],
+    ) -> tuple[Any, TokenUsage]:
+        self._ensure_key()
+        bound = self._reasoning.bind_tools(list(tools)) if tools else self._reasoning
+        try:
+            ai_message = await bound.ainvoke(list(messages))
+        except Exception as exc:
+            raise TransientError(f"LLM tool invocation failed: {exc}") from exc
+        return ai_message, _extract_usage(ai_message)
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]] | None:
+        if not self._settings.llm_embedding_enabled or not self._settings.llm_api_key:
+            return None
+        if not texts:
+            return []
+        try:
+            vectors: list[list[float]] = []
+            batch_size = 32
+            for start in range(0, len(texts), batch_size):
+                chunk = [t[:2000] if t else " " for t in texts[start : start + batch_size]]
+                vectors.extend(await self._embeddings.aembed_documents(chunk))
+            return vectors
+        except Exception as exc:
+            logger.warning("embedding_fallback_degraded", error=str(exc))
+            return None

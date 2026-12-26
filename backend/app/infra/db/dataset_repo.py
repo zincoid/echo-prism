@@ -1,0 +1,223 @@
+"""Dataset aggregate repository encapsulating single-transaction ingestion persistence."""
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.domain.dataset import (
+    ContentItem,
+    DatasetStats,
+    DatasetStatus,
+    DatasetSummary,
+    FeedbackCluster,
+    FeedbackItem,
+    MetricDefinition,
+    SourceSpec,
+)
+from app.infra.db.models import (
+    ContentItemModel,
+    DatasetModel,
+    FeedbackClusterModel,
+    FeedbackItemModel,
+)
+
+
+def _to_summary(row: DatasetModel) -> DatasetSummary:
+    return DatasetSummary(
+        id=row.id,
+        user_id=row.user_id,
+        name=row.name,
+        source_type=row.source_type,
+        source_uri=row.source_uri,
+        status=DatasetStatus(row.status),
+        metric_definitions=[MetricDefinition.model_validate(m) for m in row.metric_definitions],
+        stats=DatasetStats.model_validate(row.stats_json) if row.stats_json else DatasetStats(),
+        error_message=row.error_message,
+        created_at=row.created_at,
+    )
+
+
+class DatasetRepository:
+    """Persistence operations for datasets, content items, feedbacks, and clusters."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def find_active_by_hash(self, user_id: int, content_hash: str) -> DatasetSummary | None:
+        async with self._session_factory() as session:
+            stmt = select(DatasetModel).where(
+                DatasetModel.user_id == user_id,
+                DatasetModel.content_hash == content_hash,
+                DatasetModel.status != DatasetStatus.FAILED.value,
+            )
+            row = await session.scalar(stmt)
+            return _to_summary(row) if row else None
+
+    async def create_pending(
+        self,
+        *,
+        user_id: int,
+        spec: SourceSpec,
+        content_hash: str,
+    ) -> DatasetSummary:
+        async with self._session_factory() as session:
+            entity = DatasetModel(
+                user_id=user_id,
+                name=spec.name or spec.filename or spec.source_uri or spec.source_type,
+                source_type=spec.source_type,
+                source_uri=spec.source_uri,
+                source_config={
+                    "filename": spec.filename,
+                    "column_mapping": spec.column_mapping,
+                    "options": spec.options,
+                },
+                raw_payload=spec.raw_bytes,
+                content_hash=content_hash,
+                status=DatasetStatus.PENDING.value,
+            )
+            session.add(entity)
+            await session.commit()
+            await session.refresh(entity)
+            return _to_summary(entity)
+
+    async def get_summary(
+        self, dataset_id: int, *, user_id: int | None = None
+    ) -> DatasetSummary | None:
+        async with self._session_factory() as session:
+            row = await session.get(DatasetModel, dataset_id)
+            if row is None or (user_id is not None and row.user_id != user_id):
+                return None
+            return _to_summary(row)
+
+    async def list_by_user(self, user_id: int, *, limit: int = 50) -> list[DatasetSummary]:
+        async with self._session_factory() as session:
+            stmt = (
+                select(DatasetModel)
+                .where(DatasetModel.user_id == user_id)
+                .order_by(DatasetModel.created_at.desc())
+                .limit(limit)
+            )
+            rows = (await session.scalars(stmt)).all()
+            return [_to_summary(row) for row in rows]
+
+    async def load_source_spec(self, dataset_id: int) -> tuple[DatasetSummary, SourceSpec] | None:
+        async with self._session_factory() as session:
+            row = await session.get(DatasetModel, dataset_id)
+            if row is None:
+                return None
+            cfg = row.source_config or {}
+            spec = SourceSpec(
+                source_type=row.source_type,
+                name=row.name,
+                source_uri=row.source_uri,
+                raw_bytes=row.raw_payload,
+                filename=str(cfg.get("filename") or ""),
+                column_mapping=dict(cfg.get("column_mapping") or {}),
+                options=dict(cfg.get("options") or {}),
+            )
+            return _to_summary(row), spec
+
+    async def mark_processing(self, dataset_id: int) -> None:
+        async with self._session_factory() as session:
+            await session.execute(
+                update(DatasetModel)
+                .where(DatasetModel.id == dataset_id)
+                .values(status=DatasetStatus.PROCESSING.value, error_message=None)
+            )
+            await session.commit()
+
+    async def save_ingested_data(
+        self,
+        *,
+        dataset_id: int,
+        name: str,
+        metric_definitions: list[MetricDefinition],
+        stats: DatasetStats,
+        items: list[ContentItem],
+        feedbacks: list[FeedbackItem],
+        clusters: list[FeedbackCluster],
+    ) -> DatasetSummary:
+        async with self._session_factory() as session:
+            await session.execute(
+                delete(ContentItemModel).where(ContentItemModel.dataset_id == dataset_id)
+            )
+            await session.execute(
+                delete(FeedbackItemModel).where(FeedbackItemModel.dataset_id == dataset_id)
+            )
+            await session.execute(
+                delete(FeedbackClusterModel).where(FeedbackClusterModel.dataset_id == dataset_id)
+            )
+
+            session.add_all(
+                [ContentItemModel(dataset_id=dataset_id, **item.model_dump()) for item in items]
+            )
+            session.add_all(
+                [
+                    FeedbackItemModel(
+                        dataset_id=dataset_id,
+                        item_key=fb.item_key,
+                        feedback_key=fb.feedback_key,
+                        parent_key=fb.parent_key,
+                        author_name=fb.author_name,
+                        raw_text=fb.raw_text,
+                        clean_text=fb.clean_text or fb.raw_text,
+                        like_count=fb.like_count,
+                        reply_count=fb.reply_count,
+                        duplicate_weight=fb.duplicate_weight,
+                        published_at=fb.published_at,
+                        sentiment=fb.sentiment.value,
+                        intent=fb.intent.value,
+                        aspect=fb.aspect,
+                        cluster_id=fb.cluster_id,
+                        embedding=fb.embedding,
+                    )
+                    for fb in feedbacks
+                ]
+            )
+            session.add_all(
+                [FeedbackClusterModel(dataset_id=dataset_id, **cl.model_dump()) for cl in clusters]
+            )
+            await session.execute(
+                update(DatasetModel)
+                .where(DatasetModel.id == dataset_id)
+                .values(
+                    name=name,
+                    metric_definitions=[m.model_dump() for m in metric_definitions],
+                    stats_json=stats.model_dump(),
+                    status=DatasetStatus.READY.value,
+                    raw_payload=None,
+                    error_message=None,
+                )
+            )
+            await session.commit()
+            row = await session.get(DatasetModel, dataset_id)
+            assert row is not None
+            return _to_summary(row)
+
+    async def mark_failed(self, dataset_id: int, error_message: str) -> None:
+        async with self._session_factory() as session:
+            await session.execute(
+                update(DatasetModel)
+                .where(DatasetModel.id == dataset_id)
+                .values(status=DatasetStatus.FAILED.value, error_message=error_message[:1000])
+            )
+            await session.commit()
+
+    async def reset_for_replay(self, dataset_id: int) -> bool:
+        async with self._session_factory() as session:
+            res = await session.execute(
+                update(DatasetModel)
+                .where(DatasetModel.id == dataset_id)
+                .values(status=DatasetStatus.PENDING.value, error_message=None)
+            )
+            await session.commit()
+            return bool(res.rowcount)
+
+    async def delete_dataset(self, dataset_id: int, *, user_id: int) -> bool:
+        async with self._session_factory() as session:
+            res = await session.execute(
+                delete(DatasetModel).where(
+                    DatasetModel.id == dataset_id, DatasetModel.user_id == user_id
+                )
+            )
+            await session.commit()
+            return bool(res.rowcount)
