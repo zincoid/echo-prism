@@ -130,6 +130,7 @@ class AttributionGraphRunner:
             token_usage=TokenUsage.model_validate(merged["token_usage"]),
             tool_steps=merged["tool_steps"],
             critic_rounds=merged["critic_round"],
+            evidence_count=len(report.evidence_map),
             stripped_citations=merged["stripped_citations"],
             numeric_warnings=merged["numeric_warnings"],
             node_durations_ms=merged["node_durations_ms"],

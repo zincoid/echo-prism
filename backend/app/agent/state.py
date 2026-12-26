@@ -100,3 +100,35 @@ def export_checkpoint(state: AgentState) -> dict[str, Any]:
         "node_durations_ms": dict(state["node_durations_ms"]),
         "resume_target": state["resume_target"],
     }
+
+
+ACTIVE_GRAPH_STAGES = frozenset(
+    {"planner", "investigator", "tools", "synthesizer", "verifier", "critic"}
+)
+
+
+def initial_active_stage(checkpoint: dict[str, Any] | None) -> str:
+    """Resolve the active stage label when starting or resuming from a checkpoint."""
+    target = str((checkpoint or {}).get("resume_target") or "")
+    return target if target in ACTIVE_GRAPH_STAGES else "planner"
+
+
+def next_active_stage(finished_node: str, checkpoint: dict[str, Any]) -> str:
+    """Resolve the next stage currently executing after `finished_node` completes."""
+    if finished_node == "synthesizer":
+        return "verifier"
+    target = str(checkpoint.get("resume_target") or "")
+    if target in ACTIVE_GRAPH_STAGES:
+        return target
+    return "completed" if target == "done" else finished_node
+
+
+def checkpoint_progress_detail(checkpoint: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract live progress counters and per-node durations from a checkpoint snapshot."""
+    data = checkpoint or {}
+    return {
+        "tool_steps": int(data.get("tool_steps") or 0),
+        "critic_round": int(data.get("critic_round") or 0),
+        "evidence_count": len(data.get("evidence_map") or {}),
+        "node_durations_ms": dict(data.get("node_durations_ms") or {}),
+    }

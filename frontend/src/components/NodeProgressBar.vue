@@ -25,6 +25,14 @@ const GRAPH_NODES = [
   { key: "critic", label: "质量复核" },
 ];
 
+const EXTRA_STAGE_LABELS: Record<string, string> = {
+  queued: "排队等待中",
+  starting: "初始化流程",
+  retrying: "上游波动，正在重试",
+  completed: "已完成",
+  failed: "执行中断",
+};
+
 const isTerminalDone = computed(
   () =>
     props.task.status === "completed" ||
@@ -45,47 +53,103 @@ watch(
   }
 );
 
-const visitedSet = computed(() => {
-  const s = new Set<string>(
-    Object.keys(props.task.telemetry.node_durations_ms || {})
-  );
+const durationsMap = computed<Record<string, number>>(() => {
+  const merged: Record<string, number> = {
+    ...(props.task.telemetry.node_durations_ms || {}),
+  };
   for (const evt of props.events) {
-    s.add(evt.stage);
+    if (evt.detail?.node_durations_ms) {
+      Object.assign(merged, evt.detail.node_durations_ms);
+    }
   }
-  if (isTerminalDone.value) {
-    for (const n of GRAPH_NODES) s.add(n.key);
-  }
-  return s;
+  return merged;
 });
 
-const latestDetail = computed(() => {
-  const last = props.events[props.events.length - 1];
-  return last?.detail ?? null;
+const activeStage = computed<string>(() => {
+  const raw = props.task.current_stage;
+  if (GRAPH_NODES.some((n) => n.key === raw)) return raw;
+  // When retrying/starting mid-run, infer the active node from the last completed node.
+  if (isRunning.value) {
+    const done = durationsMap.value;
+    if (done.verifier !== undefined) return "critic";
+    if (done.synthesizer !== undefined) return "verifier";
+    if (done.tools !== undefined || done.investigator !== undefined)
+      return "investigator";
+    if (done.planner !== undefined) return "investigator";
+    if (raw === "starting") return "planner";
+  }
+  return raw;
+});
+
+const activeIndex = computed<number>(() =>
+  GRAPH_NODES.findIndex((n) => n.key === activeStage.value)
+);
+
+const toolSteps = computed<number>(() => {
+  let maxVal = props.task.telemetry.tool_steps || 0;
+  for (const evt of props.events) {
+    if (typeof evt.detail?.tool_steps === "number") {
+      maxVal = Math.max(maxVal, evt.detail.tool_steps);
+    }
+  }
+  return maxVal;
+});
+
+const evidenceCount = computed<number>(() => {
+  let maxVal = Math.max(
+    props.task.telemetry.evidence_count ?? 0,
+    Object.keys(props.task.report?.evidence_map ?? {}).length
+  );
+  for (const evt of props.events) {
+    if (typeof evt.detail?.evidence_count === "number") {
+      maxVal = Math.max(maxVal, evt.detail.evidence_count);
+    }
+  }
+  return maxVal;
 });
 
 const totalDurationLabel = computed(() => {
-  const durations = Object.values(props.task.telemetry.node_durations_ms || {});
-  const totalMs = durations.reduce((sum, ms) => sum + (Number(ms) || 0), 0);
+  const totalMs = Object.values(durationsMap.value).reduce(
+    (sum, ms) => sum + (Number(ms) || 0),
+    0
+  );
   if (totalMs <= 0) return null;
   return totalMs >= 1000
     ? `${(totalMs / 1000).toFixed(1)}s`
     : `${totalMs}ms`;
 });
 
-const evidenceCount = computed(
-  () =>
-    latestDetail.value?.evidence_count ??
-    Object.keys(props.task.report?.evidence_map ?? {}).length
-);
-
-const toolSteps = computed(
-  () => latestDetail.value?.tool_steps ?? props.task.telemetry.tool_steps
-);
-
 const currentStageLabel = computed(() => {
-  const found = GRAPH_NODES.find((n) => n.key === props.task.current_stage);
-  return found?.label ?? props.task.current_stage;
+  if (props.task.current_stage === "retrying") {
+    return EXTRA_STAGE_LABELS.retrying;
+  }
+  const found = GRAPH_NODES.find((n) => n.key === activeStage.value);
+  if (found) {
+    if (found.key === "investigator" && toolSteps.value > 0) {
+      return `${found.label}（多轮检索中）`;
+    }
+    return found.label;
+  }
+  return EXTRA_STAGE_LABELS[props.task.current_stage] ?? props.task.current_stage;
 });
+
+type StepVisualState = "done" | "active" | "looped" | "pending";
+
+function nodeState(key: string, idx: number): StepVisualState {
+  if (isTerminalDone.value) return "done";
+  const hasDuration = durationsMap.value[key] !== undefined;
+  if (isRunning.value) {
+    if (idx === activeIndex.value) return "active";
+    if (activeIndex.value >= 0) {
+      if (idx < activeIndex.value) return "done";
+      // During cyclic loops (e.g. investigator <-> tools), avoid misleading green checkmarks ahead of the spinner.
+      if (hasDuration) return "looped";
+      return "pending";
+    }
+    return hasDuration ? "done" : "pending";
+  }
+  return hasDuration ? "done" : "pending";
+}
 </script>
 
 <template>
@@ -154,20 +218,26 @@ const currentStageLabel = computed(() => {
           :key="node.key"
           class="rounded-xl px-3 py-2.5 border bg-white flex items-center gap-2 transition"
           :class="
-            task.current_stage === node.key && isRunning
+            nodeState(node.key, idx) === 'active'
               ? 'border-indigo-300 ring-2 ring-indigo-500/10'
-              : visitedSet.has(node.key)
+              : nodeState(node.key, idx) === 'done'
                 ? 'border-slate-200/90'
-                : 'border-slate-200/50 opacity-55'
+                : nodeState(node.key, idx) === 'looped'
+                  ? 'border-indigo-200/60 bg-indigo-50/30'
+                  : 'border-slate-200/50 opacity-55'
           "
         >
           <Loader2
-            v-if="task.current_stage === node.key && isRunning"
+            v-if="nodeState(node.key, idx) === 'active'"
             class="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-600"
           />
           <CheckCircle2
-            v-else-if="visitedSet.has(node.key)"
+            v-else-if="nodeState(node.key, idx) === 'done'"
             class="w-3.5 h-3.5 shrink-0 text-emerald-600"
+          />
+          <Circle
+            v-else-if="nodeState(node.key, idx) === 'looped'"
+            class="w-3.5 h-3.5 shrink-0 text-indigo-400"
           />
           <Circle v-else class="w-3.5 h-3.5 shrink-0 text-slate-300" />
 
@@ -176,10 +246,10 @@ const currentStageLabel = computed(() => {
               {{ idx + 1 }}. {{ node.label }}
             </div>
             <div
-              v-if="task.telemetry.node_durations_ms?.[node.key] !== undefined"
+              v-if="durationsMap[node.key] !== undefined"
               class="text-[11px] text-slate-400 tabular-nums mt-0.5"
             >
-              {{ task.telemetry.node_durations_ms[node.key] }} ms
+              {{ durationsMap[node.key] }} ms
             </div>
           </div>
         </div>

@@ -383,9 +383,40 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       },
       onProgress: (evt) => {
         liveProgress.value.push(evt);
-        if (currentTask.value && currentTask.value.id === evt.task_id) {
-          currentTask.value.status = evt.status;
-          currentTask.value.current_stage = evt.stage;
+        const target =
+          currentTask.value && currentTask.value.id === evt.task_id
+            ? currentTask.value
+            : tasks.value.find((t) => t.id === evt.task_id) ?? null;
+        if (target) {
+          target.status = evt.status;
+          target.current_stage = evt.stage;
+          const d = evt.detail;
+          if (d) {
+            if (typeof d.tool_steps === "number") {
+              target.telemetry.tool_steps = Math.max(
+                target.telemetry.tool_steps,
+                d.tool_steps
+              );
+            }
+            if (typeof d.critic_round === "number") {
+              target.telemetry.critic_rounds = Math.max(
+                target.telemetry.critic_rounds,
+                d.critic_round
+              );
+            }
+            if (typeof d.evidence_count === "number") {
+              target.telemetry.evidence_count = Math.max(
+                target.telemetry.evidence_count ?? 0,
+                d.evidence_count
+              );
+            }
+            if (d.node_durations_ms) {
+              target.telemetry.node_durations_ms = {
+                ...target.telemetry.node_durations_ms,
+                ...d.node_durations_ms,
+              };
+            }
+          }
         }
       },
       onCompleted: (finalTask) => {

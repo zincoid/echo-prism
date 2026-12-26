@@ -13,8 +13,27 @@ from app.domain.analysis import (
     QualityScorecard,
     TaskStatus,
     TaskTelemetry,
+    TokenUsage,
 )
 from app.infra.db.models import AnalysisTaskModel, utc_now
+
+
+def _telemetry_from_row(row: AnalysisTaskModel) -> TaskTelemetry:
+    if row.telemetry_json:
+        return TaskTelemetry.model_validate(row.telemetry_json)
+    ckpt = row.checkpoint_json or {}
+    if not ckpt:
+        return TaskTelemetry()
+    raw_usage = ckpt.get("token_usage") or {}
+    return TaskTelemetry(
+        token_usage=TokenUsage.model_validate(raw_usage) if raw_usage else TokenUsage(),
+        tool_steps=int(ckpt.get("tool_steps") or 0),
+        critic_rounds=int(ckpt.get("critic_round") or 0),
+        evidence_count=len(ckpt.get("evidence_map") or {}),
+        stripped_citations=int(ckpt.get("stripped_citations") or 0),
+        numeric_warnings=int(ckpt.get("numeric_warnings") or 0),
+        node_durations_ms=dict(ckpt.get("node_durations_ms") or {}),
+    )
 
 
 def _to_task_record(row: AnalysisTaskModel) -> AnalysisTaskRecord:
@@ -32,11 +51,7 @@ def _to_task_record(row: AnalysisTaskModel) -> AnalysisTaskRecord:
         evaluation=(
             QualityScorecard.model_validate(row.evaluation_json) if row.evaluation_json else None
         ),
-        telemetry=(
-            TaskTelemetry.model_validate(row.telemetry_json)
-            if row.telemetry_json
-            else TaskTelemetry()
-        ),
+        telemetry=_telemetry_from_row(row),
         error_message=row.error_message,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -127,21 +142,26 @@ class TaskRepository:
             row = await session.get(AnalysisTaskModel, task_id)
             return dict(row.checkpoint_json) if row and row.checkpoint_json else None
 
+    async def _update_fields(
+        self, task_id: str, *, user_id: int | None = None, **values: Any
+    ) -> bool:
+        async with self._session_factory() as session:
+            stmt = update(AnalysisTaskModel).where(AnalysisTaskModel.id == task_id)
+            if user_id is not None:
+                stmt = stmt.where(AnalysisTaskModel.user_id == user_id)
+            res = await session.execute(stmt.values(updated_at=utc_now(), **values))
+            await session.commit()
+            return bool(res.rowcount)
+
     async def save_checkpoint(
         self, task_id: str, *, stage: str, checkpoint: dict[str, Any]
     ) -> None:
-        async with self._session_factory() as session:
-            await session.execute(
-                update(AnalysisTaskModel)
-                .where(AnalysisTaskModel.id == task_id)
-                .values(
-                    status=TaskStatus.RUNNING.value,
-                    current_stage=stage,
-                    checkpoint_json=checkpoint,
-                    updated_at=utc_now(),
-                )
-            )
-            await session.commit()
+        await self._update_fields(
+            task_id,
+            status=TaskStatus.RUNNING.value,
+            current_stage=stage,
+            checkpoint_json=checkpoint,
+        )
 
     async def complete_task(
         self,
@@ -152,49 +172,30 @@ class TaskRepository:
         evaluation: QualityScorecard,
         telemetry: TaskTelemetry,
     ) -> AnalysisTaskRecord:
-        async with self._session_factory() as session:
-            await session.execute(
-                update(AnalysisTaskModel)
-                .where(AnalysisTaskModel.id == task_id)
-                .values(
-                    status=status.value,
-                    current_stage="completed",
-                    result_json=report.model_dump(mode="json"),
-                    evaluation_json=evaluation.model_dump(mode="json"),
-                    telemetry_json=telemetry.model_dump(mode="json"),
-                    checkpoint_json=None,
-                    error_message=None,
-                    updated_at=utc_now(),
-                )
-            )
-            await session.commit()
-            row = await session.get(AnalysisTaskModel, task_id)
-            assert row is not None
-            return _to_task_record(row)
+        await self._update_fields(
+            task_id,
+            status=status.value,
+            current_stage="completed",
+            result_json=report.model_dump(mode="json"),
+            evaluation_json=evaluation.model_dump(mode="json"),
+            telemetry_json=telemetry.model_dump(mode="json"),
+            checkpoint_json=None,
+            error_message=None,
+        )
+        record = await self.get_task(task_id)
+        assert record is not None
+        return record
 
     async def fail_task(self, task_id: str, error_message: str) -> None:
-        async with self._session_factory() as session:
-            await session.execute(
-                update(AnalysisTaskModel)
-                .where(AnalysisTaskModel.id == task_id)
-                .values(
-                    status=TaskStatus.FAILED.value,
-                    current_stage="failed",
-                    error_message=error_message[:1000],
-                    updated_at=utc_now(),
-                )
-            )
-            await session.commit()
+        await self._update_fields(
+            task_id,
+            status=TaskStatus.FAILED.value,
+            current_stage="failed",
+            error_message=error_message[:1000],
+        )
 
     async def set_rating(self, task_id: str, *, user_id: int, rating: int) -> bool:
-        async with self._session_factory() as session:
-            res = await session.execute(
-                update(AnalysisTaskModel)
-                .where(AnalysisTaskModel.id == task_id, AnalysisTaskModel.user_id == user_id)
-                .values(user_rating=rating, updated_at=utc_now())
-            )
-            await session.commit()
-            return bool(res.rowcount)
+        return await self._update_fields(task_id, user_id=user_id, user_rating=rating)
 
     async def append_followup(
         self, task_id: str, *, turn: FollowupTurn, updated_report: AnalysisReport
@@ -209,19 +210,12 @@ class TaskRepository:
             await session.commit()
 
     async def reset_for_replay(self, task_id: str) -> bool:
-        async with self._session_factory() as session:
-            res = await session.execute(
-                update(AnalysisTaskModel)
-                .where(AnalysisTaskModel.id == task_id)
-                .values(
-                    status=TaskStatus.QUEUED.value,
-                    current_stage="queued",
-                    error_message=None,
-                    updated_at=utc_now(),
-                )
-            )
-            await session.commit()
-            return bool(res.rowcount)
+        return await self._update_fields(
+            task_id,
+            status=TaskStatus.QUEUED.value,
+            current_stage="queued",
+            error_message=None,
+        )
 
     async def delete_task(self, task_id: str, *, user_id: int) -> bool:
         async with self._session_factory() as session:

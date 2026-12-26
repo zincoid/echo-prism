@@ -123,6 +123,7 @@ export interface TaskTelemetry {
   token_usage: TokenUsage;
   tool_steps: number;
   critic_rounds: number;
+  evidence_count?: number;
   stripped_citations: number;
   numeric_warnings: number;
   node_durations_ms: Record<string, number>;
@@ -163,6 +164,7 @@ export interface TaskProgressEvent {
     tool_steps?: number;
     critic_round?: number;
     evidence_count?: number;
+    node_durations_ms?: Record<string, number>;
   };
   timestamp: string;
 }

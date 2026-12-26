@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from app.agent import state as agent_state
 from app.agent.followup import GroundedFollowupRunner
 from app.agent.graph import AttributionGraphRunner
 from app.domain.analysis import (
@@ -138,19 +139,15 @@ class AnalysisService:
         if task.status in DONE_STATUSES:
             return task
         dataset = await self._require_ready_dataset(task.dataset_id)
-        await self._emit(task_id, TaskStatus.RUNNING, "starting", "Starting LangGraph workflow")
+        ckpt0 = await self._tasks.get_checkpoint(task_id)
+        await self._emit(
+            task_id, TaskStatus.RUNNING, agent_state.initial_active_stage(ckpt0), "Started", ckpt0
+        )
 
         async def _on_step(node: str, ckpt: dict[str, Any]) -> None:
-            await self._tasks.save_checkpoint(task_id, stage=node, checkpoint=ckpt)
-            await self._emit(
-                task_id,
-                TaskStatus.RUNNING,
-                node,
-                f"Finished {node}",
-                tool_steps=ckpt.get("tool_steps", 0),
-                critic_round=ckpt.get("critic_round", 0),
-                evidence_count=len(ckpt.get("evidence_map") or {}),
-            )
+            stage = agent_state.next_active_stage(node, ckpt)
+            await self._tasks.save_checkpoint(task_id, stage=stage, checkpoint=ckpt)
+            await self._emit(task_id, TaskStatus.RUNNING, stage, f"Finished {node}", ckpt)
 
         try:
             status, report, score, telemetry = await self._graph.run(
@@ -158,7 +155,7 @@ class AnalysisService:
                 user_goal=task.user_goal,
                 mode=task.mode,
                 item_count=max(1, dataset.stats.item_count),
-                checkpoint=await self._tasks.get_checkpoint(task_id),
+                checkpoint=ckpt0,
                 on_step=_on_step,
             )
             done = await self._tasks.complete_task(
@@ -168,7 +165,8 @@ class AnalysisService:
             return done
         except Exception as exc:
             if isinstance(exc, TransientError) and not final_attempt:
-                await self._emit(task_id, TaskStatus.RUNNING, "retrying", str(exc)[:300])
+                latest = await self._tasks.get_checkpoint(task_id)
+                await self._emit(task_id, TaskStatus.RUNNING, "retrying", str(exc)[:300], latest)
                 raise
             await self._tasks.fail_task(task_id, str(exc))
             await self._emit(task_id, TaskStatus.FAILED, "failed", str(exc)[:300])
@@ -220,14 +218,14 @@ class AnalysisService:
         return turn
 
     async def _emit(
-        self, task_id: str, status: TaskStatus, stage: str, msg: str, **detail: Any
+        self, task_id: str, status: TaskStatus, stage: str, msg: str, ckpt: Any = None
     ) -> None:
         evt = TaskProgressEvent(
             task_id=task_id,
             status=status,
             stage=stage,
             message=msg,
-            detail=detail,
+            detail=agent_state.checkpoint_progress_detail(ckpt) if ckpt is not None else {},
             timestamp=datetime.now(UTC),
         )
         ch = EventBroadcaster.task_channel(task_id)

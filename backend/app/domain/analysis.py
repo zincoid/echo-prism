@@ -140,6 +140,7 @@ class TaskTelemetry(BaseModel):
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     tool_steps: int = 0
     critic_rounds: int = 0
+    evidence_count: int = 0
     stripped_citations: int = 0
     numeric_warnings: int = 0
     node_durations_ms: dict[str, int] = Field(default_factory=dict)

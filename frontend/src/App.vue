@@ -5,12 +5,14 @@ import {
   BookOpenCheck,
   ChevronDown,
   Layers,
+  Loader2,
   LogOut,
   PanelLeft,
   ShieldAlert,
   Sparkles,
   Upload,
   X,
+  XCircle,
 } from "lucide-vue-next";
 import AdminDlqModal from "./components/AdminDlqModal.vue";
 import AuthGate from "./components/AuthGate.vue";
@@ -307,7 +309,10 @@ async function runPreset(prompt: string): Promise<void> {
                 </span>
               </div>
 
-              <div class="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div
+                v-if="store.selectedDataset.status === 'ready'"
+                class="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-4"
+              >
                 <div class="rounded-xl bg-slate-50/80 px-4 py-3">
                   <div class="text-xs text-slate-500">内容数</div>
                   <div class="text-xl font-semibold text-slate-900 mt-1 tabular-nums">
@@ -339,7 +344,33 @@ async function runPreset(prompt: string): Promise<void> {
               </div>
 
               <div
-                v-if="store.selectedDataset.metric_definitions.length > 0"
+                v-else-if="store.selectedDataset.status === 'failed'"
+                class="mt-5 rounded-xl bg-rose-50/80 border border-rose-200/80 px-4 py-3.5 flex items-start gap-2.5 text-xs text-rose-700 leading-relaxed"
+              >
+                <XCircle class="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                <span class="break-words">
+                  {{
+                    store.selectedDataset.error_message ||
+                    "数据采集或富化管道执行失败，请检查数据源配置或管理员死信台账。"
+                  }}
+                </span>
+              </div>
+
+              <div
+                v-else
+                class="mt-5 rounded-xl bg-slate-50/90 border border-slate-200/70 px-4 py-4 flex items-center gap-3 text-xs text-slate-600 leading-relaxed"
+              >
+                <Loader2 class="w-4 h-4 shrink-0 animate-spin text-indigo-600" />
+                <span>
+                  正在后台采集内容与评论，并依次完成去重折叠、情感意图打标、向量嵌入与话题聚类，就绪后自动刷新概览。
+                </span>
+              </div>
+
+              <div
+                v-if="
+                  store.selectedDataset.status === 'ready' &&
+                  store.selectedDataset.metric_definitions.length > 0
+                "
                 class="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs text-slate-500"
               >
                 <span>已识别扩展指标：</span>

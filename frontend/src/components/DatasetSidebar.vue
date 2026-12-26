@@ -124,8 +124,13 @@ function taskStatusText(status: string): string {
                 class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums"
               >
                 <span class="truncate">
-                  {{ ds.stats.item_count }} 篇 ·
-                  {{ ds.stats.unique_feedback_count }} 评论
+                  <template v-if="ds.status === 'ready'">
+                    {{ ds.stats.item_count }} 篇 ·
+                    {{ ds.stats.unique_feedback_count }} 评论
+                  </template>
+                  <template v-else>
+                    {{ sourceLabel(ds.source_type) }}
+                  </template>
                 </span>
 
                 <span
