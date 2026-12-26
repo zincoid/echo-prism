@@ -96,6 +96,28 @@ async def get_dataset(
     return await container.dataset_service.get_dataset(dataset_id, user_id=user.id)
 
 
+@router.post("/{dataset_id}/cancel", response_model=DatasetSummary)
+async def cancel_dataset(
+    dataset_id: int,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> DatasetSummary:
+    return await container.dataset_service.cancel_dataset(dataset_id, user_id=user.id)
+
+
+@router.post(
+    "/{dataset_id}/retry",
+    response_model=DatasetSummary,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_dataset(
+    dataset_id: int,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> DatasetSummary:
+    return await container.dataset_service.retry_dataset(dataset_id, user_id=user.id)
+
+
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_dataset(
     dataset_id: int,

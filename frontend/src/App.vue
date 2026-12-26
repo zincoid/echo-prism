@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import {
   ArrowRight,
+  Ban,
   BookOpenCheck,
   Check,
   ChevronDown,
@@ -401,24 +402,57 @@ async function rerunCurrentTask(): Promise<void> {
                     {{ store.selectedDataset.name }}
                   </h2>
                 </div>
-                <span
-                  class="px-2.5 py-1 rounded-full text-xs font-medium border"
-                  :class="
-                    store.selectedDataset.status === 'ready'
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
-                      : store.selectedDataset.status === 'failed'
-                        ? 'bg-rose-50 text-rose-700 border-rose-200/80'
-                        : 'bg-amber-50 text-amber-700 border-amber-200/80'
-                  "
-                >
-                  {{
-                    store.selectedDataset.status === "ready"
-                      ? "数据已就绪"
-                      : store.selectedDataset.status === "failed"
-                        ? "解析失败"
-                        : "正在后台处理..."
-                  }}
-                </span>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span
+                    class="h-7 px-2.5 rounded-full text-xs font-medium border inline-flex items-center"
+                    :class="
+                      store.selectedDataset.status === 'ready'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                        : store.selectedDataset.status === 'failed'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200/80'
+                          : store.selectedDataset.status === 'cancelled'
+                            ? 'bg-slate-100 text-slate-600 border-slate-200'
+                            : 'bg-amber-50 text-amber-700 border-amber-200/80'
+                    "
+                  >
+                    {{
+                      store.selectedDataset.status === "ready"
+                        ? "数据已就绪"
+                        : store.selectedDataset.status === "failed"
+                          ? "解析失败"
+                          : store.selectedDataset.status === "cancelled"
+                            ? "导入已停止"
+                            : "正在后台处理..."
+                    }}
+                  </span>
+
+                  <button
+                    v-if="
+                      store.selectedDataset.status === 'pending' ||
+                      store.selectedDataset.status === 'processing'
+                    "
+                    type="button"
+                    class="h-7 px-2.5 rounded-lg border border-rose-200/90 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+                    @click="store.cancelDataset(store.selectedDataset.id)"
+                  >
+                    <Square class="w-2.5 h-2.5 fill-current" />
+                    <span>停止导入</span>
+                  </button>
+
+                  <button
+                    v-else-if="
+                      store.selectedDataset.status === 'cancelled' ||
+                      store.selectedDataset.status === 'failed'
+                    "
+                    type="button"
+                    :disabled="store.isBusy"
+                    class="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+                    @click="store.retryDataset(store.selectedDataset.id)"
+                  >
+                    <RotateCcw class="w-3 h-3" />
+                    <span>重新导入</span>
+                  </button>
+                </div>
               </div>
 
               <div
@@ -453,6 +487,16 @@ async function rerunCurrentTask(): Promise<void> {
                     }}%
                   </div>
                 </div>
+              </div>
+
+              <div
+                v-else-if="store.selectedDataset.status === 'cancelled'"
+                class="mt-5 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3.5 flex items-center gap-2.5 text-xs text-slate-600"
+              >
+                <Ban class="w-4 h-4 shrink-0 text-slate-400" />
+                <span>
+                  数据导入已手动停止，后台采集与语义标注已中止。点击右上角「重新导入」可重新启动，或删除该条记录。
+                </span>
               </div>
 
               <div

@@ -22,12 +22,12 @@ class EventBroadcaster:
         return f"echoprism:events:task:{task_id}"
 
     @staticmethod
-    def cancel_channel(task_id: str) -> str:
-        return f"echoprism:cancel:task:{task_id}"
+    def cancel_channel(target_id: str | int, *, scope: str = "task") -> str:
+        return f"echoprism:cancel:{scope}:{target_id}"
 
     @staticmethod
-    def cancel_key(task_id: str) -> str:
-        return f"echoprism:cancelled:task:{task_id}"
+    def cancel_key(target_id: str | int, *, scope: str = "task") -> str:
+        return f"echoprism:cancelled:{scope}:{target_id}"
 
     @staticmethod
     def dataset_channel(dataset_id: int) -> str:
@@ -67,23 +67,28 @@ class EventBroadcaster:
         encoded = json.dumps(payload, ensure_ascii=False)
         await self._client.raw.publish(channel, encoded)
 
-    async def signal_task_cancel(self, task_id: str, ttl_seconds: int = 3600) -> None:
+    async def signal_task_cancel(
+        self, target_id: str | int, ttl_seconds: int = 3600, *, scope: str = "task"
+    ) -> None:
         """Persist a short-lived cancel marker and broadcast an immediate stop signal."""
-        await self._client.raw.set(self.cancel_key(task_id), "1", ex=ttl_seconds)
-        await self.publish(self.cancel_channel(task_id), {"task_id": task_id, "cancelled": True})
+        await self._client.raw.set(self.cancel_key(target_id, scope=scope), "1", ex=ttl_seconds)
+        await self.publish(
+            self.cancel_channel(target_id, scope=scope),
+            {"target_id": str(target_id), "cancelled": True},
+        )
 
-    async def clear_task_cancel(self, task_id: str) -> None:
-        await self._client.raw.delete(self.cancel_key(task_id))
+    async def clear_task_cancel(self, target_id: str | int, *, scope: str = "task") -> None:
+        await self._client.raw.delete(self.cancel_key(target_id, scope=scope))
 
-    async def is_task_cancelled(self, task_id: str) -> bool:
-        return bool(await self._client.raw.exists(self.cancel_key(task_id)))
+    async def is_task_cancelled(self, target_id: str | int, *, scope: str = "task") -> bool:
+        return bool(await self._client.raw.exists(self.cancel_key(target_id, scope=scope)))
 
     async def run_with_cancel_watch(
-        self, task_id: str, coro: Awaitable[T]
+        self, target_id: str | int, coro: Awaitable[T], *, scope: str = "task"
     ) -> tuple[T | None, bool]:
         """Run `coro` while listening for Redis cancel signals; cancels the task immediately."""
-        async with self.subscribe(self.cancel_channel(task_id)) as cancel_q:
-            if await self.is_task_cancelled(task_id):
+        async with self.subscribe(self.cancel_channel(target_id, scope=scope)) as cancel_q:
+            if await self.is_task_cancelled(target_id, scope=scope):
                 close = getattr(coro, "close", None)
                 if callable(close):
                     close()

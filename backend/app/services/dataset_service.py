@@ -7,7 +7,7 @@ from typing import Any
 
 from app.datasources.registry import DataSourceRegistry
 from app.domain.dataset import DatasetStats, DatasetStatus, DatasetSummary, SourceSpec
-from app.domain.errors import PermanentError, ResourceNotFoundError, TransientError
+from app.domain.errors import ResourceNotFoundError, TransientError, ValidationFailedError
 from app.domain.ports import LLMGateway
 from app.infra.db.dataset_repo import DatasetRepository
 from app.infra.mq.publisher import MqPublisher
@@ -58,6 +58,8 @@ class DatasetService:
 
         existing = await self._repo.find_active_by_hash(user_id, content_hash)
         if existing is not None:
+            if existing.status == DatasetStatus.CANCELLED:
+                return await self.retry_dataset(existing.id, user_id=user_id), False
             logger.info("dataset_reused_by_hash", dataset_id=existing.id, user_id=user_id)
             return existing, True
 
@@ -101,21 +103,44 @@ class DatasetService:
         rows = await self._repo.list_by_user(user_id)
         return await self._attach_live_stages(rows)
 
+    async def cancel_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
+        summary = await self.get_dataset(dataset_id, user_id=user_id)
+        if summary.status in {DatasetStatus.READY, DatasetStatus.FAILED, DatasetStatus.CANCELLED}:
+            return summary
+        await self._repo.cancel_dataset(dataset_id, user_id=user_id)
+        await self._broadcaster.signal_task_cancel(dataset_id, scope="dataset")
+        await self._broadcaster.set_dataset_stage(dataset_id, "failed")
+        return await self.get_dataset(dataset_id, user_id=user_id)
+
+    async def retry_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
+        summary = await self.get_dataset(dataset_id, user_id=user_id)
+        if summary.status not in {DatasetStatus.FAILED, DatasetStatus.CANCELLED}:
+            raise ValidationFailedError("Only failed or cancelled datasets can be retried")
+        await self._rate_limiter.check_or_raise(scope="dataset_submit", user_id=user_id)
+        await self._broadcaster.clear_task_cancel(dataset_id, scope="dataset")
+        await self._repo.reset_for_replay(dataset_id, user_id=user_id)
+        await self._publisher.publish(RK_DATASET_INGEST, {"dataset_id": dataset_id})
+        return await self.get_dataset(dataset_id, user_id=user_id)
+
     async def delete_dataset(self, dataset_id: int, *, user_id: int) -> None:
         deleted = await self._repo.delete_dataset(dataset_id, user_id=user_id)
         if not deleted:
             raise ResourceNotFoundError(f"Dataset {dataset_id} not found")
+        await self._broadcaster.signal_task_cancel(dataset_id, scope="dataset")
+        await self._broadcaster.set_dataset_stage(dataset_id, "failed")
 
     async def process_ingestion(
         self, dataset_id: int, *, final_attempt: bool = True
-    ) -> DatasetSummary:
+    ) -> DatasetSummary | None:
         """Worker entrypoint: polymorphic fetch -> clean -> tag & embed -> cluster -> commit."""
         bind_trace_context(dataset_id=dataset_id)
         loaded = await self._repo.load_source_spec(dataset_id)
         if loaded is None:
-            raise PermanentError(f"Dataset {dataset_id} no longer exists")
+            return None
         current, spec = loaded
-        if current.status == DatasetStatus.READY:
+        if current.status in {DatasetStatus.READY, DatasetStatus.CANCELLED}:
+            return current
+        if await self._broadcaster.is_task_cancelled(dataset_id, scope="dataset"):
             return current
 
         await self._repo.mark_processing(dataset_id)
@@ -127,7 +152,7 @@ class DatasetService:
         async def _on_tag(done: int, total: int) -> None:
             await self._notify(dataset_id, "enriching", f"{done}/{total}")
 
-        try:
+        async def _run_pipeline() -> DatasetSummary | None:
             adapter = self._registry.get(spec.source_type)
             fetch_fn: Any = adapter.fetch
             if "on_progress" in inspect.signature(fetch_fn).parameters:
@@ -171,9 +196,25 @@ class DatasetService:
                 feedbacks=clustered_items,
                 clusters=clusters,
             )
-            await self._notify(dataset_id, "ready", "Dataset ready for attribution analysis")
+            if ready is not None:
+                await self._notify(dataset_id, "ready", "Dataset ready for attribution analysis")
             return ready
+
+        try:
+            outcome, cancelled = await self._broadcaster.run_with_cancel_watch(
+                dataset_id, _run_pipeline(), scope="dataset"
+            )
+            if cancelled:
+                await self._broadcaster.set_dataset_stage(dataset_id, "failed")
+                return await self._repo.get_summary(dataset_id)
+            return outcome
+        except asyncio.CancelledError:
+            await self._broadcaster.set_dataset_stage(dataset_id, "failed")
+            return await self._repo.get_summary(dataset_id)
         except Exception as exc:
+            if await self._broadcaster.is_task_cancelled(dataset_id, scope="dataset"):
+                await self._broadcaster.set_dataset_stage(dataset_id, "failed")
+                return await self._repo.get_summary(dataset_id)
             if isinstance(exc, TransientError) and not final_attempt:
                 await self._notify(dataset_id, "retrying", str(exc)[:300])
                 raise

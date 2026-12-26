@@ -35,6 +35,7 @@ function statusText(status: string, stage?: string): string {
     if (stage === "retrying") return "重试中";
     return "处理中";
   }
+  if (status === "cancelled") return "已停止";
   if (status === "failed") return "失败";
   return "就绪";
 }
@@ -148,6 +149,13 @@ function taskStatusText(status: string): string {
                 >
                   <Loader2 class="w-3 h-3 animate-spin" />
                   <span>{{ statusText(ds.status, ds.processing_stage) }}</span>
+                </span>
+                <span
+                  v-else-if="ds.status === 'cancelled'"
+                  class="inline-flex items-center gap-1.5 text-slate-400 shrink-0"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                  <span>已停止</span>
                 </span>
                 <span
                   v-else-if="ds.status === 'failed'"

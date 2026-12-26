@@ -345,6 +345,43 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
+  async function cancelDataset(datasetId: number): Promise<void> {
+    clearError();
+    if (isDemoMode.value) {
+      const hit = datasets.value.find((d) => d.id === datasetId);
+      if (hit) hit.status = "cancelled";
+      return;
+    }
+    try {
+      const updated = await apiClient.cancelDataset(datasetId);
+      const idx = datasets.value.findIndex((d) => d.id === datasetId);
+      if (idx >= 0) datasets.value[idx] = updated;
+      scheduleDatasetPollingIfNeeded();
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    }
+  }
+
+  async function retryDataset(datasetId: number): Promise<void> {
+    clearError();
+    if (isDemoMode.value) {
+      const hit = datasets.value.find((d) => d.id === datasetId);
+      if (hit) hit.status = "ready";
+      return;
+    }
+    isBusy.value = true;
+    try {
+      const updated = await apiClient.retryDataset(datasetId);
+      const idx = datasets.value.findIndex((d) => d.id === datasetId);
+      if (idx >= 0) datasets.value[idx] = updated;
+      scheduleDatasetPollingIfNeeded();
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    } finally {
+      isBusy.value = false;
+    }
+  }
+
   async function removeTask(taskId: string): Promise<void> {
     clearError();
     if (!isDemoMode.value) {
@@ -651,6 +688,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     selectTask,
     importBilibiliLink,
     uploadCsvBundle,
+    cancelDataset,
+    retryDataset,
     removeDataset,
     removeTask,
     cancelTask,

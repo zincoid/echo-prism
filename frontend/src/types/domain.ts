@@ -7,7 +7,12 @@ export interface UserAccount {
   created_at: string;
 }
 
-export type DatasetStatus = "pending" | "processing" | "ready" | "failed";
+export type DatasetStatus =
+  | "pending"
+  | "processing"
+  | "ready"
+  | "cancelled"
+  | "failed";
 
 export interface MetricDefinition {
   key: string;

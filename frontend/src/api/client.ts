@@ -134,6 +134,18 @@ export const apiClient = {
     });
   },
 
+  async cancelDataset(datasetId: number): Promise<DatasetSummary> {
+    return apiFetch<DatasetSummary>(`/api/v1/datasets/${datasetId}/cancel`, {
+      method: "POST",
+    });
+  },
+
+  async retryDataset(datasetId: number): Promise<DatasetSummary> {
+    return apiFetch<DatasetSummary>(`/api/v1/datasets/${datasetId}/retry`, {
+      method: "POST",
+    });
+  },
+
   async deleteDataset(datasetId: number): Promise<void> {
     return apiFetch<void>(`/api/v1/datasets/${datasetId}`, {
       method: "DELETE",

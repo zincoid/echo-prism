@@ -99,6 +99,12 @@ class StubContainer:
     async def get_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
         return self.dataset
 
+    async def cancel_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
+        return self.dataset.model_copy(update={"status": DatasetStatus.CANCELLED})
+
+    async def retry_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
+        return self.dataset.model_copy(update={"status": DatasetStatus.PENDING})
+
     async def delete_dataset(self, dataset_id: int, *, user_id: int) -> None:
         return None
 
@@ -194,6 +200,14 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
             data={"name": "测试集"},
         )
         assert upload.status_code == 202
+
+        cancel_ds = await client.post("/api/v1/datasets/42/cancel")
+        assert cancel_ds.status_code == 200
+        assert cancel_ds.json()["status"] == "cancelled"
+
+        retry_ds = await client.post("/api/v1/datasets/42/retry")
+        assert retry_ds.status_code == 202
+        assert retry_ds.json()["status"] == "pending"
 
         create_task = await client.post(
             "/api/v1/tasks",

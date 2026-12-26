@@ -11,6 +11,7 @@ class DatasetStatus(StrEnum):
     PENDING = "pending"
     PROCESSING = "processing"
     READY = "ready"
+    CANCELLED = "cancelled"
     FAILED = "failed"
 
 
