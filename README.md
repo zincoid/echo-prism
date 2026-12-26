@@ -14,7 +14,7 @@ EchoPrism 基于 **`LangGraph` 有状态循环状态图**协同 **PostgreSQL 只
 ## 核心特性
 
 - **多源异构接入与平台无关领域模型**：基于 `DataSourceAdapter` 多态端口与 `DataSourceRegistry` 注册表，内置 **B 站公开内容及楼中楼适配器**（含 WBI 签名与短链二次防 SSRF 校验）和 **多编码 CSV/ZIP 数据包适配器**（`charset-normalizer` + `Polars` 自动编码识别、中英文别名列映射与扩展数值指标 `MetricDefinition` 自动推断），零闲置平台专属冗余字段。
-- **四步批处理富化流水线**：数据入库前自动完成 **刷屏/控评哈希折叠**（保留回复树完整性并记录 `duplicate_weight`）→ **并发微批小模型情感/意图/焦点打标** → **BGE-M3 批量向量化（支持故障优雅降级）** → **`scikit-learn` 归一化 K-Means + 轮廓系数自动选簇**。
+- **四步批处理富化流水线**：数据入库前自动完成 **刷屏/控评哈希折叠**（保留回复树完整性并记录 `duplicate_weight`）→ **并发微批小模型情感/意图/焦点打标** → **1024 维批量向量化（支持故障优雅降级）** → **`scikit-learn` 归一化 K-Means + 轮廓系数自动选簇**。
 - **`LangGraph` 循环调查与三层防幻觉闭环**：
   1. **调查闭环**：`planner -> investigator <-> tools -> synthesizer -> verifier -> critic`，未通过质检自动打回补充查库（受工具步数与轮次双重预算保护，支持节点级 `checkpoint_json` 断点续跑）。
   2. **只读 SQL 沙箱**：`sqlglot` AST 编译器强制校验单条 `SELECT`，自动注入绑定当前 `dataset_id` 并投影扩展指标列的动态 CTE 视图，配合 PostgreSQL `READ ONLY` 事务与 `3000ms` 超时熔断。
@@ -170,9 +170,9 @@ npm run dev
 | `RABBITMQ_URL` | `amqp://...` | RabbitMQ 3.13 AMQP 连接串 |
 | `LLM_BASE_URL` | `https://api.siliconflow.cn/v1` | OpenAI 兼容模型网关地址 |
 | `LLM_API_KEY` | 空 | 模型网关密钥 |
-| `LLM_REASONING_MODEL` | `deepseek-ai/DeepSeek-V3` | 规划、工具调查、报告合成与追问主推理模型 |
-| `LLM_FAST_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | 批量情感/意图打标、簇摘要与质检轻量模型 |
-| `LLM_EMBEDDING_MODEL` | `BAAI/bge-m3` | 1024 维语义向量模型（可通过 `LLM_EMBEDDING_ENABLED=false` 关闭） |
+| `LLM_REASONING_MODEL` | `deepseek-ai/DeepSeek-V4.1-Flash` | 规划、工具调查、报告合成与追问主推理模型 |
+| `LLM_FAST_MODEL` | `Qwen/Qwen3-30B-A3B-Instruct-2507` | 批量情感/意图打标、簇摘要与质检轻量模型 |
+| `LLM_EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-0.6B` | 1024 维语义向量模型（可通过 `LLM_EMBEDDING_ENABLED=false` 关闭） |
 | `RATE_LIMIT_USER_PER_MINUTE` | `10` | 单用户每分钟滑动窗口限流配额 |
 | `AGENT_MAX_TOOL_STEPS` | `8` | 单次归因任务最大工具派发步数上限 |
 

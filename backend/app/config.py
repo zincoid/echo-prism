@@ -41,13 +41,13 @@ class Settings(BaseSettings):
 
     llm_base_url: str = "https://api.siliconflow.cn/v1"
     llm_api_key: str = ""
-    llm_reasoning_model: str = "deepseek-ai/DeepSeek-V3"
-    llm_fast_model: str = "Qwen/Qwen2.5-7B-Instruct"
-    llm_embedding_model: str = "BAAI/bge-m3"
+    llm_reasoning_model: str = "deepseek-ai/DeepSeek-V4.1-Flash"
+    llm_fast_model: str = "Qwen/Qwen3-30B-A3B-Instruct-2507"
+    llm_embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     llm_embedding_dim: int = Field(default=1024, ge=64)
     llm_embedding_enabled: bool = True
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
-    llm_max_retries: int = Field(default=3, ge=0, le=6)
+    llm_max_retries: int = Field(default=1, ge=0, le=6)
 
     rate_limit_user_per_minute: int = Field(default=10, ge=1)
     rate_limit_global_per_minute: int = Field(default=60, ge=1)

@@ -80,23 +80,36 @@ class OpenAICompatibleLLMGateway:
     ) -> tuple[SchemaT, TokenUsage]:
         self._ensure_key()
         model = self._fast if fast else self._reasoning
-        runner = model.with_structured_output(schema, include_raw=True)
         messages: list[BaseMessage] = [
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ]
-        try:
-            outcome = await runner.ainvoke(messages)
-        except Exception as exc:
-            raise TransientError(f"LLM structured call failed: {exc}") from exc
-
-        if isinstance(outcome, dict):
-            parsed = outcome.get("parsed")
-            raw_msg = outcome.get("raw")
-            if isinstance(parsed, schema):
-                return parsed, _extract_usage(raw_msg)
-        if isinstance(outcome, schema):
-            return outcome, TokenUsage()
+        # Prefer `function_calling` over strict `json_schema` for broad OpenAI-compatible support.
+        last_err: Exception | None = None
+        for method in ("function_calling", "json_mode"):
+            call_msgs = (
+                messages
+                if method == "function_calling" or "json" in system_prompt.lower()
+                else [
+                    SystemMessage(content=f"{system_prompt}\nReturn valid JSON."),
+                    messages[1],
+                ]
+            )
+            runner = model.with_structured_output(schema, method=method, include_raw=True)
+            try:
+                outcome = await runner.ainvoke(call_msgs)
+            except Exception as exc:
+                last_err = exc
+                continue
+            if isinstance(outcome, dict):
+                parsed = outcome.get("parsed")
+                raw_msg = outcome.get("raw")
+                if isinstance(parsed, schema):
+                    return parsed, _extract_usage(raw_msg)
+            elif isinstance(outcome, schema):
+                return outcome, TokenUsage()
+        if last_err is not None:
+            raise TransientError(f"LLM structured call failed: {last_err}") from last_err
         raise TransientError(f"LLM failed to produce valid {schema.__name__} payload")
 
     async def invoke_with_tools(
