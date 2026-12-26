@@ -1,6 +1,7 @@
 """Stage 2: Concurrent micro-batch sentiment, intent, and aspect tagging with fallback."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, Field
 
@@ -70,13 +71,29 @@ class FeedbackTagger:
         self._batch_size = batch_size
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
-    async def tag_feedbacks(self, feedbacks: list[FeedbackItem]) -> list[FeedbackItem]:
+    async def tag_feedbacks(
+        self,
+        feedbacks: list[FeedbackItem],
+        *,
+        on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+    ) -> list[FeedbackItem]:
         if not feedbacks:
             return []
-        batches = [
-            feedbacks[i : i + self._batch_size] for i in range(0, len(feedbacks), self._batch_size)
-        ]
-        results = await asyncio.gather(*(self._tag_batch(batch) for batch in batches))
+        total = len(feedbacks)
+        completed = 0
+        if on_progress is not None:
+            await on_progress(0, total)
+        batches = [feedbacks[i : i + self._batch_size] for i in range(0, total, self._batch_size)]
+
+        async def _run_batch(batch: list[FeedbackItem]) -> list[FeedbackItem]:
+            nonlocal completed
+            out = await self._tag_batch(batch)
+            completed += len(batch)
+            if on_progress is not None:
+                await on_progress(min(completed, total), total)
+            return out
+
+        results = await asyncio.gather(*(_run_batch(batch) for batch in batches))
         return [item for group in results for item in group]
 
     async def _tag_batch(self, batch: list[FeedbackItem]) -> list[FeedbackItem]:

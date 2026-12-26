@@ -42,6 +42,17 @@ function stepSubtext(idx: number): string {
   return "等待中";
 }
 
+const activeProgressPct = computed<number | null>(() => {
+  const detail = props.dataset.processing_detail || "";
+  const m = detail.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (!m) return null;
+  const done = Number(m[1]);
+  const total = Number(m[2]);
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0)
+    return null;
+  return Math.min(100, Math.max(0, Math.round((done / total) * 100)));
+});
+
 function pillClass(st: StepState): string {
   if (st === "active") {
     return "bg-white border-indigo-300 ring-2 ring-indigo-500/10 shadow-[0_1px_3px_rgba(79,70,229,0.08)]";
@@ -64,7 +75,7 @@ const bannerHint = computed<string>(() => {
     <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
       <template v-for="(step, idx) in INGEST_STEPS" :key="step.key">
         <div
-          class="h-12 flex-1 min-w-[130px] rounded-xl border px-3 flex items-center gap-2 transition"
+          class="relative overflow-hidden h-12 flex-1 min-w-[130px] rounded-xl border px-3 flex items-center gap-2 transition"
           :class="pillClass(stepState(idx))"
         >
           <span
@@ -88,7 +99,7 @@ const bannerHint = computed<string>(() => {
             <span v-else class="w-1.5 h-1.5 rounded-full bg-slate-400/70"></span>
           </span>
 
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <div
               class="text-xs font-medium leading-tight truncate"
               :class="
@@ -110,6 +121,16 @@ const bannerHint = computed<string>(() => {
             >
               {{ stepSubtext(idx) }}
             </div>
+          </div>
+
+          <div
+            v-if="stepState(idx) === 'active' && activeProgressPct !== null"
+            class="absolute inset-x-0 bottom-0 h-[2px] bg-indigo-100"
+          >
+            <div
+              class="h-full bg-indigo-500 transition-all duration-300"
+              :style="{ width: `${activeProgressPct}%` }"
+            ></div>
           </div>
         </div>
 

@@ -119,7 +119,7 @@ function taskStatusText(status: string): string {
 
             <div class="min-w-0 flex-1">
               <h3
-                class="pr-6 text-[13px] font-medium leading-snug line-clamp-2"
+                class="h-9 pr-6 text-[13px] font-medium leading-[18px] line-clamp-2"
                 :class="
                   store.selectedDatasetId === ds.id
                     ? 'text-indigo-950'
@@ -130,7 +130,7 @@ function taskStatusText(status: string): string {
               </h3>
 
               <div
-                class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums"
+                class="mt-1.5 h-4 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums"
               >
                 <span class="truncate">
                   <template v-if="ds.status === 'ready'">
@@ -238,10 +238,10 @@ function taskStatusText(status: string): string {
             </div>
 
             <div class="min-w-0 flex-1">
-              <div class="pr-6 text-[13px] leading-snug line-clamp-2">
+              <div class="h-9 pr-6 text-[13px] leading-[18px] line-clamp-2">
                 {{ task.report?.headline || task.user_goal }}
               </div>
-              <div class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+              <div class="mt-1.5 h-4 flex items-center gap-1.5 text-[11px] text-slate-400">
                 <span
                   class="w-1.5 h-1.5 rounded-full shrink-0"
                   :class="statusDotClass(task.status)"

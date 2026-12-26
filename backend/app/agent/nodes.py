@@ -34,10 +34,10 @@ class PlanDraft(BaseModel):
 
 
 class ReportDraft(BaseModel):
-    headline: str
-    executive_summary: str
+    headline: str = Field(min_length=6)
+    executive_summary: str = Field(min_length=20)
     key_takeaways: list[str] = Field(default_factory=list)
-    sections: list[ReportSection] = Field(default_factory=list)
+    sections: list[ReportSection] = Field(min_length=1)
     action_recommendations: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     chart_intents: list[ChartIntent] = Field(default_factory=list)

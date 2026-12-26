@@ -1,7 +1,9 @@
 """Polymorphic dataset ingestion, deduplication, and 4-stage batch enrichment orchestration."""
 
 import asyncio
+import inspect
 from collections import Counter
+from typing import Any
 
 from app.datasources.registry import DataSourceRegistry
 from app.domain.dataset import DatasetStats, DatasetStatus, DatasetSummary, SourceSpec
@@ -117,19 +119,29 @@ class DatasetService:
             return current
 
         await self._repo.mark_processing(dataset_id)
-        await self._notify(dataset_id, "fetching", "正在拉取内容与评论")
+        await self._notify(dataset_id, "fetching", "连接中")
+
+        async def _on_fetch(done: int, total: int) -> None:
+            await self._notify(dataset_id, "fetching", f"{done}/{total}")
+
+        async def _on_tag(done: int, total: int) -> None:
+            await self._notify(dataset_id, "enriching", f"{done}/{total}")
 
         try:
             adapter = self._registry.get(spec.source_type)
-            canonical = await adapter.fetch(spec)
+            fetch_fn: Any = adapter.fetch
+            if "on_progress" in inspect.signature(fetch_fn).parameters:
+                canonical = await fetch_fn(spec, on_progress=_on_fetch)
+            else:
+                canonical = await adapter.fetch(spec)
 
             raw_count = len(canonical.feedbacks)
-            await self._notify(dataset_id, "cleaning", f"已获取 {raw_count} 条评论")
+            await self._notify(dataset_id, "cleaning", f"{raw_count} 条")
             folded, fold_ratio = clean_and_fold_feedbacks(canonical.feedbacks)
 
-            await self._notify(dataset_id, "enriching", f"有效 {len(folded)} 条评论")
+            await self._notify(dataset_id, "enriching", f"0/{len(folded)}")
             tagged, (embedded_only, coverage) = await asyncio.gather(
-                self._tagger.tag_feedbacks(folded),
+                self._tagger.tag_feedbacks(folded, on_progress=_on_tag),
                 self._embedder.embed_feedbacks(folded),
             )
             embedded_items = [
@@ -137,7 +149,7 @@ class DatasetService:
                 for t, e in zip(tagged, embedded_only, strict=False)
             ]
 
-            await self._notify(dataset_id, "clustering", f"归纳 {len(embedded_items)} 条评论主题")
+            await self._notify(dataset_id, "clustering", f"{len(embedded_items)} 条")
             clustered_items, clusters = await self._clusterer.cluster_feedbacks(embedded_items)
 
             stats = DatasetStats(

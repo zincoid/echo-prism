@@ -194,7 +194,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     if (hasInFlight && !isDemoMode.value) {
       datasetPollTimer = window.setTimeout(() => {
         void refreshDatasets();
-      }, 1500);
+      }, 1000);
     }
   }
 

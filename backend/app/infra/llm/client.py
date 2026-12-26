@@ -1,5 +1,6 @@
 """OpenAI-compatible LLMGateway built on `langchain-openai` with native Pydantic binding."""
 
+import json
 from collections.abc import Sequence
 from typing import Any, TypeVar
 
@@ -44,6 +45,7 @@ class OpenAICompatibleLLMGateway:
             api_key=api_key,
             base_url=settings.llm_base_url,
             temperature=0.1,
+            max_tokens=8192,
             timeout=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
         )
@@ -84,21 +86,33 @@ class OpenAICompatibleLLMGateway:
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ]
-        # Prefer `function_calling` over strict `json_schema` for broad OpenAI-compatible support.
+        # Prefer `function_calling`; fall back to schema-guided `json_mode` if truncated.
         last_err: Exception | None = None
         for method in ("function_calling", "json_mode"):
-            call_msgs = (
-                messages
-                if method == "function_calling" or "json" in system_prompt.lower()
-                else [
-                    SystemMessage(content=f"{system_prompt}\nReturn valid JSON."),
+            if method == "function_calling":
+                call_msgs = messages
+            else:
+                schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False)
+                call_msgs = [
+                    SystemMessage(
+                        content=(
+                            f"{system_prompt}\n\n"
+                            "Return ONLY a valid JSON object strictly matching this JSON Schema "
+                            f"(use the exact property names):\n{schema_json}"
+                        )
+                    ),
                     messages[1],
                 ]
-            )
             runner = model.with_structured_output(schema, method=method, include_raw=True)
             try:
                 outcome = await runner.ainvoke(call_msgs)
             except Exception as exc:
+                logger.warning(
+                    "structured_output_method_failed",
+                    schema=schema.__name__,
+                    method=method,
+                    error=str(exc)[:200],
+                )
                 last_err = exc
                 continue
             if isinstance(outcome, dict):
@@ -106,6 +120,15 @@ class OpenAICompatibleLLMGateway:
                 raw_msg = outcome.get("raw")
                 if isinstance(parsed, schema):
                     return parsed, _extract_usage(raw_msg)
+                parse_err = outcome.get("parsing_error")
+                if parse_err is not None:
+                    logger.warning(
+                        "structured_output_validation_failed",
+                        schema=schema.__name__,
+                        method=method,
+                        error=str(parse_err)[:200],
+                    )
+                    last_err = parse_err if isinstance(parse_err, Exception) else None
             elif isinstance(outcome, schema):
                 return outcome, TokenUsage()
         if last_err is not None:
