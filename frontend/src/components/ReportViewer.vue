@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import {
   AlertTriangle,
+  Ban,
   ChevronDown,
   ChevronUp,
   Lightbulb,
@@ -290,6 +291,20 @@ function pct(val: number | undefined): string {
       class="px-1 text-xs text-slate-400 leading-relaxed"
     >
       数据范围与局限：{{ task.report.limitations.join("；") }}
+    </p>
+  </div>
+
+  <!-- Cancelled Task Card -->
+  <div
+    v-else-if="task.status === 'cancelled'"
+    class="rounded-2xl border border-slate-200/90 bg-white p-6 text-sm text-slate-700 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+  >
+    <div class="font-semibold flex items-center gap-2 text-slate-800">
+      <Ban class="w-4 h-4 shrink-0 text-slate-400" />
+      <span>分析已手动停止</span>
+    </div>
+    <p class="text-xs text-slate-500 leading-relaxed">
+      后台任务已中止并停止模型调用。你可以点击上方「重新分析」再次发起，或从左侧点击「+ 新提问」切换问题。
     </p>
   </div>
 

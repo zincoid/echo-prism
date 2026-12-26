@@ -69,6 +69,15 @@ async def get_task(
     return await container.analysis_service.get_task(task_id, user_id=user.id)
 
 
+@router.post("/tasks/{task_id}/cancel", response_model=AnalysisTaskRecord)
+async def cancel_task(
+    task_id: str,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> AnalysisTaskRecord:
+    return await container.analysis_service.cancel_task(task_id, user_id=user.id)
+
+
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_task(
     task_id: str,

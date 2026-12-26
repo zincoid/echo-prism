@@ -53,6 +53,7 @@ export type TaskStatus =
   | "completed"
   | "completed_with_warnings"
   | "budget_exhausted"
+  | "cancelled"
   | "failed";
 
 export type EvidenceKind = "overview" | "sql" | "feedback" | "thread";

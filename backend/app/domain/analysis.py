@@ -21,6 +21,7 @@ class TaskStatus(StrEnum):
     COMPLETED = "completed"
     COMPLETED_WITH_WARNINGS = "completed_with_warnings"
     BUDGET_EXHAUSTED = "budget_exhausted"
+    CANCELLED = "cancelled"
     FAILED = "failed"
 
 

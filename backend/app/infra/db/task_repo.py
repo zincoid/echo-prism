@@ -155,8 +155,8 @@ class TaskRepository:
 
     async def save_checkpoint(
         self, task_id: str, *, stage: str, checkpoint: dict[str, Any]
-    ) -> None:
-        await self._update_fields(
+    ) -> bool:
+        return await self._update_fields(
             task_id,
             status=TaskStatus.RUNNING.value,
             current_stage=stage,
@@ -171,8 +171,8 @@ class TaskRepository:
         report: AnalysisReport,
         evaluation: QualityScorecard,
         telemetry: TaskTelemetry,
-    ) -> AnalysisTaskRecord:
-        await self._update_fields(
+    ) -> AnalysisTaskRecord | None:
+        updated = await self._update_fields(
             task_id,
             status=status.value,
             current_stage="completed",
@@ -182,9 +182,16 @@ class TaskRepository:
             checkpoint_json=None,
             error_message=None,
         )
-        record = await self.get_task(task_id)
-        assert record is not None
-        return record
+        return await self.get_task(task_id) if updated else None
+
+    async def cancel_task(self, task_id: str, *, user_id: int) -> bool:
+        return await self._update_fields(
+            task_id,
+            user_id=user_id,
+            status=TaskStatus.CANCELLED.value,
+            current_stage="cancelled",
+            error_message=None,
+        )
 
     async def fail_task(self, task_id: str, error_message: str) -> None:
         await self._update_fields(

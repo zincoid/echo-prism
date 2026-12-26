@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Ban,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -29,6 +30,7 @@ const NODE_LABELS: Record<string, string> = {
   starting: "初始化流程",
   retrying: "上游波动，正在重试",
   completed: "已完成",
+  cancelled: "已停止",
   failed: "执行中断",
 };
 
@@ -139,15 +141,12 @@ const totalDurationLabel = computed(() => {
 
 const currentStageLabel = computed(() => {
   if (props.task.current_stage === "retrying") return NODE_LABELS.retrying;
-  const label = NODE_LABELS[activeNode.value] ?? props.task.current_stage;
-  if (
-    (activeNode.value === "investigator" || activeNode.value === "tools") &&
-    toolSteps.value > 0
-  ) {
-    return `${label}（已查询 ${toolSteps.value} 次）`;
-  }
-  return label;
+  return NODE_LABELS[activeNode.value] ?? props.task.current_stage;
 });
+
+const warningCount = computed(
+  () => props.task.report?.verification_warnings?.length ?? 0
+);
 
 type VisualState = "done" | "active" | "in_loop" | "pending";
 
@@ -237,19 +236,30 @@ function cardClass(state: VisualState | "done" | "active" | "pending"): string {
           v-else-if="task.status === 'completed'"
           class="w-4 h-4 text-emerald-600 shrink-0"
         />
+        <Ban
+          v-else-if="task.status === 'cancelled'"
+          class="w-4 h-4 text-slate-400 shrink-0"
+        />
         <XCircle v-else class="w-4 h-4 text-rose-500 shrink-0" />
 
         <span class="text-xs font-medium text-slate-800">
           <template v-if="isRunning">
             正在分析：{{ currentStageLabel }}
           </template>
-          <template v-else-if="task.status === 'completed'">
+          <template v-else-if="isTerminalDone">
             归因分析已完成
           </template>
-          <template v-else-if="task.status === 'completed_with_warnings'">
-            归因完成（含校验提示）
+          <template v-else-if="task.status === 'cancelled'">
+            分析已停止
           </template>
           <template v-else>任务执行中断</template>
+        </span>
+
+        <span
+          v-if="task.status === 'completed_with_warnings'"
+          class="h-5 px-2 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/80 inline-flex items-center shrink-0 tabular-nums"
+        >
+          {{ warningCount > 0 ? `${warningCount} 项校验提示` : "含校验提示" }}
         </span>
 
         <span class="hidden sm:inline text-xs text-slate-400 tabular-nums">

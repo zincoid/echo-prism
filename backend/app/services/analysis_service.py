@@ -1,29 +1,17 @@
-"""Attribution task dispatch, checkpoint persistence, register-before-snapshot SSE, & follow-up."""
+"""Attribution task dispatch, checkpoint persistence, live cancellation, & follow-up service."""
 
 import asyncio
 import hashlib
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
 from typing import Any
 
 from app.agent import state as agent_state
 from app.agent.followup import GroundedFollowupRunner
 from app.agent.graph import AttributionGraphRunner
-from app.domain.analysis import (
-    AnalysisMode,
-    AnalysisTaskRecord,
-    FollowupTurn,
-    TaskProgressEvent,
-    TaskStatus,
-)
+from app.domain.analysis import AnalysisMode, AnalysisTaskRecord, FollowupTurn, TaskStatus
 from app.domain.dataset import DatasetStatus, DatasetSummary
-from app.domain.errors import (
-    PermanentError,
-    ResourceNotFoundError,
-    TransientError,
-    ValidationFailedError,
-)
+from app.domain.errors import ResourceNotFoundError, TransientError, ValidationFailedError
 from app.domain.ports import AnalyticsReader, LLMGateway
 from app.infra.db.dataset_repo import DatasetRepository
 from app.infra.db.task_repo import TaskRepository
@@ -33,9 +21,13 @@ from app.infra.redis.client import RedisClient
 from app.infra.redis.pubsub import EventBroadcaster
 from app.infra.redis.rate_limit import SlidingWindowRateLimiter
 from app.logging import bind_trace_context
+from app.services.task_stream import (
+    DONE_STATUSES,
+    TERMINAL_STATUSES,
+    emit_task_progress,
+    stream_task_sse,
+)
 
-DONE_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.COMPLETED_WITH_WARNINGS})
-TERMINAL_STATUSES = DONE_STATUSES | {TaskStatus.BUDGET_EXHAUSTED, TaskStatus.FAILED}
 ReaderFactory = Callable[[DatasetSummary], AnalyticsReader]
 
 
@@ -44,7 +36,7 @@ def _goal_digest(goal: str) -> str:
 
 
 class AnalysisService:
-    """Orchestrates LangGraph task lifecycle, checkpoints, SSE event streams, and follow-ups."""
+    """Orchestrates LangGraph task lifecycle, cancellation, SSE streams, and follow-ups."""
 
     def __init__(
         self,
@@ -91,11 +83,11 @@ class AnalysisService:
         mode: AnalysisMode = AnalysisMode.AUTO,
         force_refresh: bool = False,
     ) -> tuple[AnalysisTaskRecord, bool]:
-        goal_clean = user_goal.strip()
-        if len(goal_clean) < 4:
+        goal = user_goal.strip()
+        if len(goal) < 4:
             raise ValidationFailedError("Analysis goal must be at least 4 characters")
         await self._require_ready_dataset(dataset_id, user_id=user_id)
-        digest = _goal_digest(goal_clean)
+        digest = _goal_digest(goal)
         async with self._redis.lock(f"task:{user_id}:{dataset_id}:{mode.value}:{digest}"):
             if not force_refresh:
                 hit = await self._tasks.find_reusable(
@@ -108,7 +100,7 @@ class AnalysisService:
                 task_id=str(uuid.uuid4()),
                 dataset_id=dataset_id,
                 user_id=user_id,
-                user_goal=goal_clean,
+                user_goal=goal,
                 mode=mode,
                 goal_digest=digest,
             )
@@ -126,17 +118,30 @@ class AnalysisService:
     ) -> list[AnalysisTaskRecord]:
         return await self._tasks.list_by_dataset(dataset_id, user_id=user_id)
 
+    async def cancel_task(self, task_id: str, *, user_id: int) -> AnalysisTaskRecord:
+        task = await self.get_task(task_id, user_id=user_id)
+        if task.status in TERMINAL_STATUSES:
+            return task
+        await self._tasks.cancel_task(task_id, user_id=user_id)
+        await self._broadcaster.signal_task_cancel(task_id)
+        await self._emit(task_id, TaskStatus.CANCELLED, "cancelled", "Cancelled by user")
+        return await self.get_task(task_id, user_id=user_id)
+
     async def delete_task(self, task_id: str, *, user_id: int) -> None:
         if not await self._tasks.delete_task(task_id, user_id=user_id):
             raise ResourceNotFoundError(f"Analysis task '{task_id}' not found")
+        await self._broadcaster.signal_task_cancel(task_id)
+        await self._emit(task_id, TaskStatus.CANCELLED, "cancelled", "Deleted by user")
 
-    async def execute_task(self, task_id: str, *, final_attempt: bool = True) -> AnalysisTaskRecord:
-        """Worker entrypoint executing LangGraph nodes with per-node checkpointing."""
+    async def execute_task(
+        self, task_id: str, *, final_attempt: bool = True
+    ) -> AnalysisTaskRecord | None:
+        """Worker entrypoint executing LangGraph nodes with per-node checkpointing & live stop."""
         bind_trace_context(task_id=task_id)
         task = await self._tasks.get_task(task_id)
-        if task is None:
-            raise PermanentError(f"Task '{task_id}' does not exist")
-        if task.status in DONE_STATUSES:
+        if task is None or task.status in TERMINAL_STATUSES:
+            return task
+        if await self._broadcaster.is_task_cancelled(task_id):
             return task
         dataset = await self._require_ready_dataset(task.dataset_id)
         ckpt0 = await self._tasks.get_checkpoint(task_id)
@@ -146,11 +151,14 @@ class AnalysisService:
 
         async def _on_step(node: str, ckpt: dict[str, Any]) -> None:
             stage = agent_state.next_active_stage(node, ckpt)
-            await self._tasks.save_checkpoint(task_id, stage=stage, checkpoint=ckpt)
+            if await self._broadcaster.is_task_cancelled(task_id) or not (
+                await self._tasks.save_checkpoint(task_id, stage=stage, checkpoint=ckpt)
+            ):
+                raise asyncio.CancelledError()
             await self._emit(task_id, TaskStatus.RUNNING, stage, f"Finished {node}", ckpt)
 
         try:
-            status, report, score, telemetry = await self._graph.run(
+            coro = self._graph.run(
                 reader=self._reader_factory(dataset),
                 user_goal=task.user_goal,
                 mode=task.mode,
@@ -158,12 +166,21 @@ class AnalysisService:
                 checkpoint=ckpt0,
                 on_step=_on_step,
             )
+            outcome, cancelled = await self._broadcaster.run_with_cancel_watch(task_id, coro)
+            if cancelled or outcome is None or await self._broadcaster.is_task_cancelled(task_id):
+                return await self._tasks.get_task(task_id)
+            status, report, score, telemetry = outcome
             done = await self._tasks.complete_task(
                 task_id, status=status, report=report, evaluation=score, telemetry=telemetry
             )
-            await self._emit(task_id, status, "completed", "Attribution report ready")
+            if done is not None:
+                await self._emit(task_id, status, "completed", "Attribution report ready")
             return done
+        except asyncio.CancelledError:
+            return await self._tasks.get_task(task_id)
         except Exception as exc:
+            if await self._broadcaster.is_task_cancelled(task_id):
+                return await self._tasks.get_task(task_id)
             if isinstance(exc, TransientError) and not final_attempt:
                 latest = await self._tasks.get_checkpoint(task_id)
                 await self._emit(task_id, TaskStatus.RUNNING, "retrying", str(exc)[:300], latest)
@@ -172,26 +189,13 @@ class AnalysisService:
             await self._emit(task_id, TaskStatus.FAILED, "failed", str(exc)[:300])
             raise
 
-    async def stream_task_events(
-        self, task_id: str, *, user_id: int
-    ) -> AsyncIterator[dict[str, Any]]:
-        """Register Pub/Sub subscription BEFORE DB snapshot read to prevent race gaps."""
-        async with self._broadcaster.subscribe(EventBroadcaster.task_channel(task_id)) as queue:
-            cur = await self.get_task(task_id, user_id=user_id)
-            yield {"event": "snapshot", "data": cur.model_dump_json()}
-            while cur.status not in TERMINAL_STATUSES:
-                try:
-                    raw = await asyncio.wait_for(queue.get(), timeout=60.0)
-                except TimeoutError:
-                    cur = await self.get_task(task_id, user_id=user_id)
-                    if cur.status in TERMINAL_STATUSES:
-                        yield {"event": "completed", "data": cur.model_dump_json()}
-                    continue
-                evt = TaskProgressEvent.model_validate(raw)
-                yield {"event": "progress", "data": evt.model_dump_json()}
-                if evt.status in TERMINAL_STATUSES:
-                    cur = await self.get_task(task_id, user_id=user_id)
-                    yield {"event": "completed", "data": cur.model_dump_json()}
+    def stream_task_events(self, task_id: str, *, user_id: int) -> AsyncIterator[dict[str, Any]]:
+        return stream_task_sse(
+            broadcaster=self._broadcaster,
+            task_repo=self._tasks,
+            task_id=task_id,
+            user_id=user_id,
+        )
 
     async def rate_task(self, task_id: str, *, user_id: int, rating: int) -> None:
         if rating not in {-1, 1}:
@@ -220,13 +224,4 @@ class AnalysisService:
     async def _emit(
         self, task_id: str, status: TaskStatus, stage: str, msg: str, ckpt: Any = None
     ) -> None:
-        evt = TaskProgressEvent(
-            task_id=task_id,
-            status=status,
-            stage=stage,
-            message=msg,
-            detail=agent_state.checkpoint_progress_detail(ckpt) if ckpt is not None else {},
-            timestamp=datetime.now(UTC),
-        )
-        ch = EventBroadcaster.task_channel(task_id)
-        await self._broadcaster.publish(ch, evt.model_dump(mode="json"))
+        await emit_task_progress(self._broadcaster, task_id, status, stage, msg, ckpt)

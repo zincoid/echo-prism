@@ -20,6 +20,7 @@ function sourceLabel(sourceType: string): string {
 function statusDotClass(status: string): string {
   if (status === "ready" || status === "completed") return "bg-emerald-500";
   if (status === "completed_with_warnings") return "bg-amber-500";
+  if (status === "cancelled") return "bg-slate-400";
   if (status === "failed") return "bg-rose-500";
   return "bg-indigo-500";
 }
@@ -34,8 +35,9 @@ function statusText(status: string): string {
 function taskStatusText(status: string): string {
   if (status === "queued") return "排队中";
   if (status === "running") return "分析中";
+  if (status === "cancelled") return "已停止";
   if (status === "failed") return "执行失败";
-  if (status === "completed_with_warnings") return "完成（有提醒）";
+  if (status === "completed_with_warnings") return "已完成 · 含提示";
   if (status === "budget_exhausted") return "已达步数上限";
   return "已完成";
 }
@@ -70,7 +72,7 @@ function taskStatusText(status: string): string {
       <section>
         <div class="flex items-center justify-between px-3 mb-2">
           <span class="text-[11px] font-semibold text-slate-400 tracking-wide">
-            数据集
+            数据列表
           </span>
           <span class="text-[11px] text-slate-400 tabular-nums">
             {{ store.datasets.length }}
@@ -181,24 +183,38 @@ function taskStatusText(status: string): string {
         </div>
       </section>
 
-      <!-- Analysis History Section (Exact Same Alignment Grid as Datasets) -->
-      <section v-if="store.selectedDataset && store.tasks.length > 0">
+      <!-- Analysis History Section (Strictly Scoped to Selected Dataset) -->
+      <section v-if="store.selectedDataset">
         <div class="flex items-center justify-between px-3 mb-2">
           <span class="text-[11px] font-semibold text-slate-400 tracking-wide">
             分析记录
           </span>
           <button
+            v-if="store.currentTask"
             type="button"
             class="text-[11px] font-medium text-indigo-600 hover:text-indigo-700 cursor-pointer"
             @click="store.selectTask(null)"
           >
             + 新提问
           </button>
+          <span
+            v-else
+            class="text-[11px] text-slate-400 tabular-nums"
+          >
+            {{ store.selectedDatasetTasks.length }}
+          </span>
         </div>
 
-        <div class="space-y-1">
+        <div
+          v-if="store.selectedDatasetTasks.length === 0"
+          class="px-3 py-4 text-xs text-slate-400"
+        >
+          当前数据集暂无分析记录。
+        </div>
+
+        <div v-else class="space-y-1">
           <div
-            v-for="task in store.tasks"
+            v-for="task in store.selectedDatasetTasks"
             :key="task.id"
             class="group relative rounded-xl px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer"
             :class="

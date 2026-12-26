@@ -48,6 +48,12 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     () => datasets.value.find((d) => d.id === selectedDatasetId.value) ?? null
   );
 
+  const selectedDatasetTasks = computed<AnalysisTaskRecord[]>(() =>
+    selectedDatasetId.value === null
+      ? []
+      : tasks.value.filter((t) => t.dataset_id === selectedDatasetId.value)
+  );
+
   const evidenceCount = computed<number>(
     () => Object.keys(currentTask.value?.report?.evidence_map ?? {}).length
   );
@@ -97,15 +103,23 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     errorMessage.value = null;
   }
 
-  function exitDemoMode(): void {
+  async function exitDemoMode(): Promise<void> {
     cleanupStreams();
     isDemoMode.value = false;
-    currentUser.value = null;
     datasets.value = [];
     selectedDatasetId.value = null;
     tasks.value = [];
     currentTask.value = null;
+    failedTasks.value = [];
+    isDlqOpen.value = false;
     isEvidenceDrawerOpen.value = false;
+    errorMessage.value = null;
+    if (window.location.search.includes("demo")) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("demo");
+      window.history.replaceState({}, "", url.toString());
+    }
+    await bootstrap();
   }
 
   async function bootstrap(): Promise<void> {
@@ -143,15 +157,20 @@ export const useWorkbenchStore = defineStore("workbench", () => {
 
   async function logout(): Promise<void> {
     cleanupStreams();
-    if (isDemoMode.value) {
-      exitDemoMode();
-      return;
+    isDemoMode.value = false;
+    if (window.location.search.includes("demo")) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("demo");
+      window.history.replaceState({}, "", url.toString());
     }
     await apiClient.logout().catch(() => setStoredToken(null));
     currentUser.value = null;
     datasets.value = [];
+    selectedDatasetId.value = null;
     tasks.value = [];
     currentTask.value = null;
+    failedTasks.value = [];
+    isDlqOpen.value = false;
     isEvidenceDrawerOpen.value = false;
   }
 
@@ -212,13 +231,15 @@ export const useWorkbenchStore = defineStore("workbench", () => {
 
   async function selectDataset(datasetId: number): Promise<void> {
     selectedDatasetId.value = datasetId;
+    selectTask(null);
     if (isDemoMode.value) {
-      selectTask(datasetId === 101 ? tasks.value[0] ?? null : null);
       return;
     }
     try {
-      tasks.value = await apiClient.listDatasetTasks(datasetId);
-      selectTask(tasks.value[0] ?? null);
+      const list = await apiClient.listDatasetTasks(datasetId);
+      if (selectedDatasetId.value === datasetId) {
+        tasks.value = list;
+      }
     } catch (err) {
       errorMessage.value = (err as Error).message;
     }
@@ -238,7 +259,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
         source_uri: sourceUri,
       };
       datasets.value.unshift(demoDs);
-      selectedDatasetId.value = demoDs.id;
+      await selectDataset(demoDs.id);
       isImportModalOpen.value = false;
       return;
     }
@@ -274,7 +295,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
         source_uri: file.name,
       };
       datasets.value.unshift(demoDs);
-      selectedDatasetId.value = demoDs.id;
+      await selectDataset(demoDs.id);
       isImportModalOpen.value = false;
       return;
     }
@@ -299,8 +320,15 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     clearError();
     if (isDemoMode.value) {
       datasets.value = datasets.value.filter((d) => d.id !== datasetId);
+      tasks.value = tasks.value.filter((t) => t.dataset_id !== datasetId);
       if (selectedDatasetId.value === datasetId) {
-        selectedDatasetId.value = datasets.value[0]?.id ?? null;
+        const nextId = datasets.value[0]?.id ?? null;
+        if (nextId !== null) {
+          await selectDataset(nextId);
+        } else {
+          selectedDatasetId.value = null;
+          selectTask(null);
+        }
       }
       return;
     }
@@ -308,6 +336,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       await apiClient.deleteDataset(datasetId);
       if (selectedDatasetId.value === datasetId) {
         selectedDatasetId.value = null;
+        tasks.value = [];
         selectTask(null);
       }
       await refreshDatasets();
@@ -328,7 +357,29 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
     tasks.value = tasks.value.filter((t) => t.id !== taskId);
     if (currentTask.value?.id === taskId) {
-      selectTask(tasks.value[0] ?? null);
+      selectTask(selectedDatasetTasks.value[0] ?? null);
+    }
+  }
+
+  async function cancelTask(taskId: string): Promise<void> {
+    clearError();
+    if (isDemoMode.value) {
+      const hit = tasks.value.find((t) => t.id === taskId);
+      if (hit) {
+        hit.status = "cancelled";
+        hit.current_stage = "cancelled";
+      }
+      return;
+    }
+    try {
+      if (currentTask.value?.id === taskId && stopSse) {
+        stopSse();
+        stopSse = null;
+      }
+      const updated = await apiClient.cancelTask(taskId);
+      upsertTask(updated);
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
     }
   }
 
@@ -343,10 +394,11 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     if (isDemoMode.value) {
       const cloned = structuredClone(DEMO_TASK);
       cloned.id = `demo-${Date.now()}`;
+      cloned.dataset_id = selectedDatasetId.value;
       cloned.user_goal = userGoal;
       cloned.mode = mode === "AUTO" ? "ATTRIBUTION" : mode;
       tasks.value.unshift(cloned);
-      currentTask.value = cloned;
+      selectTask(cloned);
       return;
     }
 
@@ -539,6 +591,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     datasets,
     selectedDatasetId,
     selectedDataset,
+    selectedDatasetTasks,
     tasks,
     currentTask,
     liveProgress,
@@ -569,6 +622,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     uploadCsvBundle,
     removeDataset,
     removeTask,
+    cancelTask,
     startAnalysis,
     upsertTask,
     focusEvidence,

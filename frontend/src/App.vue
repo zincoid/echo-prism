@@ -3,13 +3,16 @@ import { computed, onMounted, ref } from "vue";
 import {
   ArrowRight,
   BookOpenCheck,
+  Check,
   ChevronDown,
   Layers,
   Loader2,
   LogOut,
   PanelLeft,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
+  Square,
   Upload,
   X,
   XCircle,
@@ -57,19 +60,59 @@ const userInitial = computed(() =>
   (store.currentUser?.username?.[0] ?? "U").toUpperCase()
 );
 
+const isTaskRunning = computed(
+  () =>
+    store.currentTask?.status === "queued" ||
+    store.currentTask?.status === "running"
+);
+
+const isTaskRetryable = computed(
+  () =>
+    store.currentTask?.status === "failed" ||
+    store.currentTask?.status === "cancelled"
+);
+
+const displayedGoal = computed({
+  get: () => store.currentTask?.user_goal ?? goalInput.value,
+  set: (val: string) => {
+    if (!store.currentTask) {
+      goalInput.value = val;
+    }
+  },
+});
+
+const displayedMode = computed({
+  get: () => store.currentTask?.mode ?? selectedMode.value,
+  set: (val: AnalysisMode) => {
+    if (!store.currentTask) {
+      selectedMode.value = val;
+    }
+  },
+});
+
 onMounted(() => {
   void store.bootstrap();
 });
 
 async function submitAnalysis(): Promise<void> {
+  if (store.currentTask) return;
   const goal = goalInput.value.trim();
   if (!goal || !store.selectedDataset) return;
   await store.startAnalysis(goal, selectedMode.value);
+  goalInput.value = "";
 }
 
 async function runPreset(prompt: string): Promise<void> {
   goalInput.value = prompt;
   await submitAnalysis();
+}
+
+async function rerunCurrentTask(): Promise<void> {
+  if (!store.currentTask || !store.selectedDataset) return;
+  await store.startAnalysis(
+    store.currentTask.user_goal,
+    store.currentTask.mode
+  );
 }
 </script>
 
@@ -126,6 +169,26 @@ async function runPreset(prompt: string): Promise<void> {
 
       <div class="flex items-center gap-2 shrink-0">
         <button
+          v-if="!store.isDemoMode"
+          type="button"
+          class="hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border bg-white text-slate-700 border-slate-200 hover:bg-slate-50 transition cursor-pointer"
+          @click="store.enterDemoMode()"
+        >
+          <Sparkles class="w-3.5 h-3.5 text-indigo-500" />
+          <span>进入演示</span>
+        </button>
+
+        <button
+          v-else
+          type="button"
+          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100/80 transition cursor-pointer"
+          @click="store.exitDemoMode()"
+        >
+          <Sparkles class="w-3.5 h-3.5" />
+          <span>退出演示</span>
+        </button>
+
+        <button
           v-if="store.evidenceCount > 0"
           type="button"
           class="h-8 px-3 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition cursor-pointer"
@@ -151,18 +214,14 @@ async function runPreset(prompt: string): Promise<void> {
         </button>
 
         <button
-          v-if="!store.isDemoMode"
-          type="button"
-          class="hidden sm:inline-flex items-center h-8 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition cursor-pointer"
-          @click="store.enterDemoMode()"
-        >
-          加载示例
-        </button>
-
-        <button
           v-if="store.currentUser.role === 'ADMIN'"
           type="button"
-          class="h-8 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 inline-flex items-center gap-1.5 transition cursor-pointer"
+          class="h-8 px-3 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 transition cursor-pointer"
+          :class="
+            store.isDlqOpen
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          "
           @click="store.openDlqDrawer()"
         >
           <ShieldAlert class="w-3.5 h-3.5 text-amber-500" />
@@ -215,25 +274,42 @@ async function runPreset(prompt: string): Promise<void> {
         :class="store.isEvidenceDrawerOpen ? 'xl:pr-[460px]' : ''"
       >
         <div class="max-w-4xl mx-auto px-5 sm:px-8 py-6 sm:py-8 space-y-6">
-          <!-- Command-style Analysis Input Bar -->
+          <!-- Unified Top Command Bar (Editable on New Question, Read-Only on Task View) -->
           <form
-            class="rounded-2xl bg-white border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)] focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10 transition p-2"
+            class="rounded-2xl bg-white border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)] transition p-2"
+            :class="
+              store.currentTask
+                ? 'bg-slate-50/70'
+                : 'focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10'
+            "
             @submit.prevent="submitAnalysis"
           >
             <div class="flex flex-col sm:flex-row sm:items-center gap-2">
               <input
-                v-model="goalInput"
+                v-model="displayedGoal"
                 type="text"
+                :readonly="Boolean(store.currentTask)"
                 :disabled="!store.selectedDataset"
                 placeholder="输入你想归因分析的问题，例如：为什么高曝光但评论区负面集中？"
-                class="h-9 flex-1 bg-transparent px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed"
+                class="h-9 flex-1 bg-transparent px-3 text-sm placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed"
+                :class="
+                  store.currentTask
+                    ? 'text-slate-700 cursor-default select-text'
+                    : 'text-slate-900'
+                "
               />
 
               <div class="flex items-center justify-end gap-2 px-1 sm:px-0">
                 <div class="relative shrink-0">
                   <select
-                    v-model="selectedMode"
-                    class="h-9 appearance-none rounded-xl bg-slate-50 border border-slate-200/80 pl-3 pr-8 text-xs font-medium text-slate-700 hover:bg-slate-100 focus:border-indigo-400 focus:outline-none transition cursor-pointer"
+                    v-model="displayedMode"
+                    :disabled="Boolean(store.currentTask)"
+                    class="h-9 appearance-none rounded-xl bg-slate-50 border border-slate-200/80 pl-3 pr-8 text-xs font-medium text-slate-700 transition focus:outline-none"
+                    :class="
+                      store.currentTask
+                        ? 'opacity-75 cursor-default'
+                        : 'hover:bg-slate-100 focus:border-indigo-400 cursor-pointer'
+                    "
                   >
                     <option v-for="m in MODES" :key="m.value" :value="m.value">
                       {{ m.label }}
@@ -244,7 +320,9 @@ async function runPreset(prompt: string): Promise<void> {
                   />
                 </div>
 
+                <!-- Action Button: Start / Stop / Retry / Done -->
                 <button
+                  v-if="!store.currentTask"
                   type="submit"
                   :disabled="
                     !goalInput.trim() ||
@@ -256,6 +334,41 @@ async function runPreset(prompt: string): Promise<void> {
                 >
                   <span>开始分析</span>
                   <ArrowRight class="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  v-else-if="isTaskRunning"
+                  type="button"
+                  class="h-9 shrink-0 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                  @click="store.cancelTask(store.currentTask.id)"
+                >
+                  <Square class="w-3 h-3 fill-current" />
+                  <span>停止分析</span>
+                </button>
+
+                <button
+                  v-else-if="isTaskRetryable"
+                  type="button"
+                  :disabled="
+                    !store.selectedDataset ||
+                    store.selectedDataset.status !== 'ready' ||
+                    store.isBusy
+                  "
+                  class="h-9 shrink-0 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+                  @click="rerunCurrentTask"
+                >
+                  <RotateCcw class="w-3.5 h-3.5" />
+                  <span>重新分析</span>
+                </button>
+
+                <button
+                  v-else
+                  type="button"
+                  disabled
+                  class="h-9 shrink-0 px-4 rounded-xl bg-slate-100 border border-slate-200/80 text-slate-500 font-medium text-xs inline-flex items-center justify-center gap-1.5 cursor-default"
+                >
+                  <Check class="w-3.5 h-3.5 text-emerald-600" />
+                  <span>已完成</span>
                 </button>
               </div>
             </div>
@@ -271,10 +384,10 @@ async function runPreset(prompt: string): Promise<void> {
             <FollowupPanel :task="store.currentTask" />
           </template>
 
-          <!-- Clean Dataset Ready Empty State -->
+          <!-- Dataset Overview -->
           <div
             v-else-if="store.selectedDataset"
-            class="space-y-6 pt-2"
+            class="space-y-6"
           >
             <!-- Dataset Snapshot Card -->
             <div
@@ -448,7 +561,7 @@ async function runPreset(prompt: string): Promise<void> {
                 class="h-9 px-4 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center justify-center transition cursor-pointer"
                 @click="store.enterDemoMode()"
               >
-                查看示例报告
+                进入演示模式
               </button>
             </div>
           </div>
