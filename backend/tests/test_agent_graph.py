@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from app.agent.catalog import EvidenceCatalog
 from app.agent.charts import build_echarts_from_intents
-from app.agent.followup import FollowupAnswerDraft, GroundedFollowupRunner
+from app.agent.followup import GroundedFollowupRunner
 from app.agent.graph import AttributionGraphRunner
 from app.agent.nodes import PlanDraft, ReportDraft
 from app.domain.analysis import (
@@ -237,14 +237,6 @@ class ScriptedAgentLLM:
             else:
                 verdict = CriticVerdict(approved=True)
             return verdict, TokenUsage(total_tokens=45)  # type: ignore[return-value]
-        if schema is FollowupAnswerDraft:
-            ans = FollowupAnswerDraft(
-                answer=(
-                    "主评点赞达 428 次 [C1] [M999]，楼中楼测试员指出关闭头部追踪可恢复续航 [R1]。"
-                ),
-                citation_ids=["C1", "M999"],
-            )
-            return ans, TokenUsage(total_tokens=60)  # type: ignore[return-value]
         return schema.model_validate({}), TokenUsage(total_tokens=10)
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]] | None:
@@ -354,7 +346,15 @@ async def test_grounded_followup_reuses_catalog_without_id_collision() -> None:
                     ),
                     TokenUsage(total_tokens=40),
                 )
-            return AIMessage(content="Ready"), TokenUsage(total_tokens=20)
+            return (
+                AIMessage(
+                    content=(
+                        "主评点赞达 428 次 [C1] [M999]，"
+                        "楼中楼测试员指出关闭头部追踪可恢复续航 [R1]。"
+                    )
+                ),
+                TokenUsage(total_tokens=20),
+            )
 
     followup_runner = GroundedFollowupRunner(ThreadCallingFollowupLLM())
     turn, updated_report, _ = await followup_runner.ask(

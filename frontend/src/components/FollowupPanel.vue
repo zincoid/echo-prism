@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { Loader2, MessageSquareText, Send } from "lucide-vue-next";
 import type { AnalysisTaskRecord } from "../types/domain";
 import { useWorkbenchStore } from "../stores/workbench";
-import { renderGroundedMarkdown } from "../utils/markdown";
+import { renderGroundedBlockMarkdown } from "../utils/markdown";
 
 defineProps<{
   task: AnalysisTaskRecord;
@@ -59,8 +59,8 @@ function onAnswerClick(event: MouseEvent): void {
           {{ turn.question }}
         </div>
         <div
-          class="rounded-xl bg-slate-50/90 border border-slate-200/60 px-4 py-3 text-sm text-slate-700 leading-7"
-          v-html="renderGroundedMarkdown(turn.answer)"
+          class="rounded-xl bg-slate-50/90 border border-slate-200/60 px-4 py-3.5 text-sm text-slate-700 leading-7 space-y-2.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1 [&_strong]:font-semibold [&_strong]:text-slate-900 [&_h3]:font-semibold [&_h3]:text-slate-900 [&_h4]:font-semibold [&_h4]:text-slate-900 [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-slate-200/70 [&_code]:text-xs [&_code]:font-mono"
+          v-html="renderGroundedBlockMarkdown(turn.answer)"
         ></div>
       </div>
     </div>
