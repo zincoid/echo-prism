@@ -358,12 +358,17 @@ async function runPreset(prompt: string): Promise<void> {
 
               <div
                 v-else
-                class="mt-5 rounded-xl bg-slate-50/90 border border-slate-200/70 px-4 py-4 flex items-center gap-3 text-xs text-slate-600 leading-relaxed"
+                class="mt-5 rounded-xl bg-slate-50/90 border border-slate-200/70 px-4 py-3.5 flex items-center gap-3"
               >
                 <Loader2 class="w-4 h-4 shrink-0 animate-spin text-indigo-600" />
-                <span>
-                  正在后台采集内容与评论，并依次完成去重折叠、情感意图打标、向量嵌入与话题聚类，就绪后自动刷新概览。
-                </span>
+                <div class="space-y-0.5">
+                  <div class="text-xs font-medium text-slate-700">
+                    正在采集并整理数据…
+                  </div>
+                  <div class="text-xs text-slate-500">
+                    预处理完成后将自动就绪，无需手动刷新。
+                  </div>
+                </div>
               </div>
 
               <div

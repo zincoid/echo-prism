@@ -99,6 +99,7 @@ async def test_bilibili_shortlink_fetches_canonical_dataset() -> None:
 
     assert len(dataset.items) == 1
     item = dataset.items[0]
+    assert dataset.name == "深度测评：新架构性能实测"
     assert item.item_key == "BV1xx411c7mD"
     assert item.view_count == 150000
     assert item.ext_metrics["coin_count"] == 3100

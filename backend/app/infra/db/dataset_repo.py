@@ -57,13 +57,15 @@ class DatasetRepository:
     async def create_pending(
         self, *, user_id: int, spec: SourceSpec, content_hash: str
     ) -> DatasetSummary:
+        custom_name = spec.name.strip()
         async with self._session_factory() as session:
             entity = DatasetModel(
                 user_id=user_id,
-                name=spec.name or spec.filename or spec.source_uri or spec.source_type,
+                name=custom_name or spec.filename or spec.source_uri or spec.source_type,
                 source_type=spec.source_type,
                 source_uri=spec.source_uri,
                 source_config={
+                    "custom_name": custom_name,
                     "filename": spec.filename,
                     "column_mapping": spec.column_mapping,
                     "options": spec.options,
@@ -110,9 +112,13 @@ class DatasetRepository:
             if row is None:
                 return None
             cfg = row.source_config or {}
+            if "custom_name" in cfg:
+                custom_name = str(cfg.get("custom_name") or "")
+            else:
+                custom_name = "" if row.name in {row.source_uri, row.source_type} else row.name
             spec = SourceSpec(
                 source_type=row.source_type,
-                name=row.name,
+                name=custom_name,
                 source_uri=row.source_uri,
                 raw_bytes=row.raw_payload,
                 filename=str(cfg.get("filename") or ""),

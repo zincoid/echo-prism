@@ -2,10 +2,12 @@
 import { computed, ref, watch } from "vue";
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
-  Circle,
   Loader2,
   XCircle,
 } from "lucide-vue-next";
@@ -16,21 +18,38 @@ const props = defineProps<{
   events: TaskProgressEvent[];
 }>();
 
-const GRAPH_NODES = [
-  { key: "planner", label: "问题拆解" },
-  { key: "investigator", label: "调查规划" },
-  { key: "tools", label: "取数检索" },
-  { key: "synthesizer", label: "结论合成" },
-  { key: "verifier", label: "证据校验" },
-  { key: "critic", label: "质量复核" },
-];
-
-const EXTRA_STAGE_LABELS: Record<string, string> = {
+const NODE_LABELS: Record<string, string> = {
+  planner: "问题拆解",
+  investigator: "调查规划",
+  tools: "数据查询",
+  synthesizer: "结论合成",
+  verifier: "证据校验",
+  critic: "质量复核",
   queued: "排队等待中",
   starting: "初始化流程",
   retrying: "上游波动，正在重试",
   completed: "已完成",
   failed: "执行中断",
+};
+
+const LOOP_NODES = [
+  { key: "investigator", label: "调查规划" },
+  { key: "tools", label: "数据查询" },
+] as const;
+
+const TAIL_NODES = [
+  { key: "synthesizer", label: "结论合成" },
+  { key: "verifier", label: "证据校验" },
+  { key: "critic", label: "质量复核" },
+] as const;
+
+const STAGE_ORDER: Record<string, number> = {
+  planner: 0,
+  investigator: 1,
+  tools: 1,
+  synthesizer: 2,
+  verifier: 3,
+  critic: 4,
 };
 
 const isTerminalDone = computed(
@@ -43,7 +62,6 @@ const isRunning = computed(
   () => props.task.status === "queued" || props.task.status === "running"
 );
 
-// Running tasks stay expanded; completed tasks collapse to a clean single line by default.
 const isExpanded = ref(isRunning.value);
 
 watch(
@@ -65,24 +83,21 @@ const durationsMap = computed<Record<string, number>>(() => {
   return merged;
 });
 
-const activeStage = computed<string>(() => {
+const activeNode = computed<string>(() => {
   const raw = props.task.current_stage;
-  if (GRAPH_NODES.some((n) => n.key === raw)) return raw;
-  // When retrying/starting mid-run, infer the active node from the last completed node.
+  if (raw in STAGE_ORDER) return raw;
   if (isRunning.value) {
     const done = durationsMap.value;
     if (done.verifier !== undefined) return "critic";
     if (done.synthesizer !== undefined) return "verifier";
-    if (done.tools !== undefined || done.investigator !== undefined)
-      return "investigator";
     if (done.planner !== undefined) return "investigator";
     if (raw === "starting") return "planner";
   }
   return raw;
 });
 
-const activeIndex = computed<number>(() =>
-  GRAPH_NODES.findIndex((n) => n.key === activeStage.value)
+const activeGroupOrder = computed<number>(() =>
+  activeNode.value in STAGE_ORDER ? STAGE_ORDER[activeNode.value] : -1
 );
 
 const toolSteps = computed<number>(() => {
@@ -108,47 +123,95 @@ const evidenceCount = computed<number>(() => {
   return maxVal;
 });
 
+function formatDuration(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${ms}ms`;
+}
+
 const totalDurationLabel = computed(() => {
   const totalMs = Object.values(durationsMap.value).reduce(
     (sum, ms) => sum + (Number(ms) || 0),
     0
   );
   if (totalMs <= 0) return null;
-  return totalMs >= 1000
-    ? `${(totalMs / 1000).toFixed(1)}s`
-    : `${totalMs}ms`;
+  return formatDuration(totalMs);
 });
 
 const currentStageLabel = computed(() => {
-  if (props.task.current_stage === "retrying") {
-    return EXTRA_STAGE_LABELS.retrying;
+  if (props.task.current_stage === "retrying") return NODE_LABELS.retrying;
+  const label = NODE_LABELS[activeNode.value] ?? props.task.current_stage;
+  if (
+    (activeNode.value === "investigator" || activeNode.value === "tools") &&
+    toolSteps.value > 0
+  ) {
+    return `${label}（已查询 ${toolSteps.value} 次）`;
   }
-  const found = GRAPH_NODES.find((n) => n.key === activeStage.value);
-  if (found) {
-    if (found.key === "investigator" && toolSteps.value > 0) {
-      return `${found.label}（多轮检索中）`;
-    }
-    return found.label;
-  }
-  return EXTRA_STAGE_LABELS[props.task.current_stage] ?? props.task.current_stage;
+  return label;
 });
 
-type StepVisualState = "done" | "active" | "looped" | "pending";
+type VisualState = "done" | "active" | "in_loop" | "pending";
 
-function nodeState(key: string, idx: number): StepVisualState {
+function groupDone(order: number): boolean {
+  if (isTerminalDone.value) return true;
+  if (isRunning.value && activeGroupOrder.value >= 0) {
+    return order < activeGroupOrder.value;
+  }
+  if (order === 0) return durationsMap.value.planner !== undefined;
+  if (order === 1)
+    return (
+      durationsMap.value.investigator !== undefined &&
+      durationsMap.value.synthesizer !== undefined
+    );
+  const key = order === 2 ? "synthesizer" : order === 3 ? "verifier" : "critic";
+  return durationsMap.value[key] !== undefined;
+}
+
+const loopGroupState = computed<"done" | "active" | "pending">(() => {
   if (isTerminalDone.value) return "done";
+  if (isRunning.value && activeGroupOrder.value === 1) return "active";
+  if (groupDone(1)) return "done";
+  return "pending";
+});
+
+function nodeState(key: string): VisualState {
+  if (isTerminalDone.value) return "done";
+  const order = STAGE_ORDER[key] ?? -1;
   const hasDuration = durationsMap.value[key] !== undefined;
   if (isRunning.value) {
-    if (idx === activeIndex.value) return "active";
-    if (activeIndex.value >= 0) {
-      if (idx < activeIndex.value) return "done";
-      // During cyclic loops (e.g. investigator <-> tools), avoid misleading green checkmarks ahead of the spinner.
-      if (hasDuration) return "looped";
-      return "pending";
+    if (activeNode.value === key) return "active";
+    if (order === 1 && activeGroupOrder.value === 1) {
+      return hasDuration || (key === "tools" && toolSteps.value > 0)
+        ? "in_loop"
+        : "pending";
+    }
+    if (activeGroupOrder.value >= 0) {
+      return order < activeGroupOrder.value ? "done" : "pending";
     }
     return hasDuration ? "done" : "pending";
   }
   return hasDuration ? "done" : "pending";
+}
+
+function nodeSubtext(key: string): string {
+  const st = nodeState(key);
+  const ms = durationsMap.value[key];
+  if (st === "active") return "进行中";
+  if (st === "done") return ms !== undefined ? formatDuration(ms) : "已完成";
+  if (st === "in_loop") {
+    if (key === "tools" && toolSteps.value > 0) return `已查 ${toolSteps.value} 次`;
+    return ms !== undefined ? formatDuration(ms) : "循环中";
+  }
+  return "等待中";
+}
+
+function cardClass(state: VisualState | "done" | "active" | "pending"): string {
+  if (state === "active") {
+    return "bg-white border-indigo-300 ring-2 ring-indigo-500/10 shadow-[0_1px_3px_rgba(79,70,229,0.08)]";
+  }
+  if (state === "done") {
+    return "bg-white border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.02)]";
+  }
+  return "bg-slate-50/70 border-slate-200/60";
 }
 </script>
 
@@ -190,7 +253,7 @@ function nodeState(key: string, idx: number): StepVisualState {
         </span>
 
         <span class="hidden sm:inline text-xs text-slate-400 tabular-nums">
-          · {{ toolSteps }} 次工具检索 · {{ evidenceCount }} 项溯源证据
+          · {{ toolSteps }} 次查询 · {{ evidenceCount }} 项证据
           <template v-if="totalDurationLabel">
             · 耗时 {{ totalDurationLabel }}
           </template>
@@ -207,52 +270,193 @@ function nodeState(key: string, idx: number): StepVisualState {
       </button>
     </div>
 
-    <!-- Expandable Horizontal Stepper -->
+    <!-- Uniform Equal-Height Pill Pipeline -->
     <div
       v-if="isExpanded"
-      class="px-5 pb-4 pt-3 border-t border-slate-100 bg-slate-50/50"
+      class="px-5 py-3.5 border-t border-slate-100 bg-slate-50/50"
     >
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+      <div class="flex flex-wrap lg:flex-nowrap items-center gap-1.5">
+        <!-- Step 1: Planner -->
         <div
-          v-for="(node, idx) in GRAPH_NODES"
-          :key="node.key"
-          class="rounded-xl px-3 py-2.5 border bg-white flex items-center gap-2 transition"
-          :class="
-            nodeState(node.key, idx) === 'active'
-              ? 'border-indigo-300 ring-2 ring-indigo-500/10'
-              : nodeState(node.key, idx) === 'done'
-                ? 'border-slate-200/90'
-                : nodeState(node.key, idx) === 'looped'
-                  ? 'border-indigo-200/60 bg-indigo-50/30'
-                  : 'border-slate-200/50 opacity-55'
-          "
+          class="h-12 flex-1 min-w-[96px] rounded-xl border px-3 flex items-center gap-2 transition"
+          :class="cardClass(nodeState('planner'))"
         >
-          <Loader2
-            v-if="nodeState(node.key, idx) === 'active'"
-            class="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-600"
-          />
-          <CheckCircle2
-            v-else-if="nodeState(node.key, idx) === 'done'"
-            class="w-3.5 h-3.5 shrink-0 text-emerald-600"
-          />
-          <Circle
-            v-else-if="nodeState(node.key, idx) === 'looped'"
-            class="w-3.5 h-3.5 shrink-0 text-indigo-400"
-          />
-          <Circle v-else class="w-3.5 h-3.5 shrink-0 text-slate-300" />
-
+          <span
+            class="w-4.5 h-4.5 rounded-full shrink-0 inline-flex items-center justify-center"
+            :class="
+              nodeState('planner') === 'active'
+                ? 'bg-indigo-50 text-indigo-600'
+                : nodeState('planner') === 'done'
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-slate-200/80 text-slate-400'
+            "
+          >
+            <Loader2
+              v-if="nodeState('planner') === 'active'"
+              class="w-3 h-3 animate-spin"
+            />
+            <Check
+              v-else-if="nodeState('planner') === 'done'"
+              class="w-2.5 h-2.5 stroke-[3]"
+            />
+            <span v-else class="w-1.5 h-1.5 rounded-full bg-slate-400/70"></span>
+          </span>
           <div class="min-w-0">
-            <div class="text-xs font-medium text-slate-800 truncate">
-              {{ idx + 1 }}. {{ node.label }}
+            <div
+              class="text-xs font-medium leading-tight truncate"
+              :class="
+                nodeState('planner') === 'pending'
+                  ? 'text-slate-400'
+                  : 'text-slate-800'
+              "
+            >
+              问题拆解
             </div>
             <div
-              v-if="durationsMap[node.key] !== undefined"
-              class="text-[11px] text-slate-400 tabular-nums mt-0.5"
+              class="mt-0.5 text-[11px] leading-none tabular-nums truncate"
+              :class="
+                nodeState('planner') === 'active'
+                  ? 'text-indigo-600 font-medium'
+                  : 'text-slate-400'
+              "
             >
-              {{ durationsMap[node.key] }} ms
+              {{ nodeSubtext("planner") }}
             </div>
           </div>
         </div>
+
+        <ChevronRight
+          class="hidden lg:block w-3.5 h-3.5 shrink-0"
+          :class="groupDone(0) ? 'text-slate-400' : 'text-slate-300'"
+        />
+
+        <!-- Step 2 Compound Pill: [ Investigator ⇄ Tools ] -->
+        <div
+          class="h-12 flex-[2.15] min-w-[216px] rounded-xl border px-3 flex items-center justify-between gap-2 transition"
+          :class="cardClass(loopGroupState)"
+        >
+          <template v-for="(node, lIdx) in LOOP_NODES" :key="node.key">
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <span
+                class="w-4.5 h-4.5 rounded-full shrink-0 inline-flex items-center justify-center"
+                :class="
+                  nodeState(node.key) === 'active'
+                    ? 'bg-indigo-50 text-indigo-600'
+                    : nodeState(node.key) === 'done'
+                      ? 'bg-emerald-500 text-white'
+                      : nodeState(node.key) === 'in_loop'
+                        ? 'bg-indigo-100 text-indigo-600'
+                        : 'bg-slate-200/80 text-slate-400'
+                "
+              >
+                <Loader2
+                  v-if="nodeState(node.key) === 'active'"
+                  class="w-3 h-3 animate-spin"
+                />
+                <Check
+                  v-else-if="nodeState(node.key) === 'done'"
+                  class="w-2.5 h-2.5 stroke-[3]"
+                />
+                <span
+                  v-else-if="nodeState(node.key) === 'in_loop'"
+                  class="w-1.5 h-1.5 rounded-full bg-indigo-600"
+                ></span>
+                <span
+                  v-else
+                  class="w-1.5 h-1.5 rounded-full bg-slate-400/70"
+                ></span>
+              </span>
+              <div class="min-w-0">
+                <div
+                  class="text-xs font-medium leading-tight truncate"
+                  :class="
+                    nodeState(node.key) === 'pending'
+                      ? 'text-slate-400'
+                      : 'text-slate-800'
+                  "
+                >
+                  {{ node.label }}
+                </div>
+                <div
+                  class="mt-0.5 text-[11px] leading-none tabular-nums truncate"
+                  :class="
+                    nodeState(node.key) === 'active'
+                      ? 'text-indigo-600 font-medium'
+                      : 'text-slate-400'
+                  "
+                >
+                  {{ nodeSubtext(node.key) }}
+                </div>
+              </div>
+            </div>
+
+            <ArrowLeftRight
+              v-if="lIdx === 0"
+              class="w-3.5 h-3.5 shrink-0"
+              :class="
+                loopGroupState === 'active'
+                  ? 'text-indigo-400'
+                  : 'text-slate-300'
+              "
+            />
+          </template>
+        </div>
+
+        <!-- Steps 3-5: Synthesizer -> Verifier -> Critic -->
+        <template v-for="(node, tIdx) in TAIL_NODES" :key="node.key">
+          <ChevronRight
+            class="hidden lg:block w-3.5 h-3.5 shrink-0"
+            :class="groupDone(tIdx + 1) ? 'text-slate-400' : 'text-slate-300'"
+          />
+
+          <div
+            class="h-12 flex-1 min-w-[96px] rounded-xl border px-3 flex items-center gap-2 transition"
+            :class="cardClass(nodeState(node.key))"
+          >
+            <span
+              class="w-4.5 h-4.5 rounded-full shrink-0 inline-flex items-center justify-center"
+              :class="
+                nodeState(node.key) === 'active'
+                  ? 'bg-indigo-50 text-indigo-600'
+                  : nodeState(node.key) === 'done'
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-slate-200/80 text-slate-400'
+              "
+            >
+              <Loader2
+                v-if="nodeState(node.key) === 'active'"
+                class="w-3 h-3 animate-spin"
+              />
+              <Check
+                v-else-if="nodeState(node.key) === 'done'"
+                class="w-2.5 h-2.5 stroke-[3]"
+              />
+              <span v-else class="w-1.5 h-1.5 rounded-full bg-slate-400/70"></span>
+            </span>
+            <div class="min-w-0">
+              <div
+                class="text-xs font-medium leading-tight truncate"
+                :class="
+                  nodeState(node.key) === 'pending'
+                    ? 'text-slate-400'
+                    : 'text-slate-800'
+                "
+              >
+                {{ node.label }}
+              </div>
+              <div
+                class="mt-0.5 text-[11px] leading-none tabular-nums truncate"
+                :class="
+                  nodeState(node.key) === 'active'
+                    ? 'text-indigo-600 font-medium'
+                    : 'text-slate-400'
+                "
+              >
+                {{ nodeSubtext(node.key) }}
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </div>
