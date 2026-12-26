@@ -14,9 +14,11 @@ const question = ref("");
 
 async function handleAsk(): Promise<void> {
   const q = question.value.trim();
-  if (q.length < 2) return;
-  question.value = "";
+  if (q.length < 2 || store.isBusy) return;
   await store.submitFollowup(q);
+  if (!store.errorMessage) {
+    question.value = "";
+  }
 }
 
 function onAnswerClick(event: MouseEvent): void {
@@ -72,8 +74,9 @@ function onAnswerClick(event: MouseEvent): void {
       <input
         v-model="question"
         type="text"
+        :disabled="store.isBusy"
         placeholder="针对报告细节继续追问，例如：具体哪个固件版本改善了续航？"
-        class="h-9 flex-1 bg-transparent px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+        class="h-9 flex-1 bg-transparent px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
       />
       <button
         type="submit"

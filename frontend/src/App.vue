@@ -99,7 +99,9 @@ async function submitAnalysis(): Promise<void> {
   const goal = goalInput.value.trim();
   if (!goal || !store.selectedDataset) return;
   await store.startAnalysis(goal, selectedMode.value);
-  goalInput.value = "";
+  if (!store.errorMessage) {
+    goalInput.value = "";
+  }
 }
 
 async function runPreset(prompt: string): Promise<void> {
@@ -109,10 +111,7 @@ async function runPreset(prompt: string): Promise<void> {
 
 async function rerunCurrentTask(): Promise<void> {
   if (!store.currentTask || !store.selectedDataset) return;
-  await store.startAnalysis(
-    store.currentTask.user_goal,
-    store.currentTask.mode
-  );
+  await store.retryTask(store.currentTask.id);
 }
 </script>
 

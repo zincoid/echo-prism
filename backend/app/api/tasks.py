@@ -78,6 +78,19 @@ async def cancel_task(
     return await container.analysis_service.cancel_task(task_id, user_id=user.id)
 
 
+@router.post(
+    "/tasks/{task_id}/retry",
+    response_model=AnalysisTaskRecord,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_task(
+    task_id: str,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> AnalysisTaskRecord:
+    return await container.analysis_service.retry_task(task_id, user_id=user.id)
+
+
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_task(
     task_id: str,

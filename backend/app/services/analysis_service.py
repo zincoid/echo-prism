@@ -21,12 +21,7 @@ from app.infra.redis.client import RedisClient
 from app.infra.redis.pubsub import EventBroadcaster
 from app.infra.redis.rate_limit import SlidingWindowRateLimiter
 from app.logging import bind_trace_context
-from app.services.task_stream import (
-    DONE_STATUSES,
-    TERMINAL_STATUSES,
-    emit_task_progress,
-    stream_task_sse,
-)
+from app.services import task_stream
 
 ReaderFactory = Callable[[DatasetSummary], AnalyticsReader]
 
@@ -94,7 +89,7 @@ class AnalysisService:
                     dataset_id=dataset_id, user_id=user_id, mode=mode, goal_digest=digest
                 )
                 if hit is not None:
-                    return hit, hit.status in DONE_STATUSES
+                    return hit, hit.status in task_stream.DONE_STATUSES
             await self._rate_limiter.check_or_raise(scope="analysis_submit", user_id=user_id)
             task = await self._tasks.create_task(
                 task_id=str(uuid.uuid4()),
@@ -120,11 +115,22 @@ class AnalysisService:
 
     async def cancel_task(self, task_id: str, *, user_id: int) -> AnalysisTaskRecord:
         task = await self.get_task(task_id, user_id=user_id)
-        if task.status in TERMINAL_STATUSES:
+        if task.status in task_stream.TERMINAL_STATUSES:
             return task
         await self._tasks.cancel_task(task_id, user_id=user_id)
         await self._broadcaster.signal_task_cancel(task_id)
         await self._emit(task_id, TaskStatus.CANCELLED, "cancelled", "Cancelled by user")
+        return await self.get_task(task_id, user_id=user_id)
+
+    async def retry_task(self, task_id: str, *, user_id: int) -> AnalysisTaskRecord:
+        task = await self.get_task(task_id, user_id=user_id)
+        if task.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
+            raise ValidationFailedError("Only failed or cancelled tasks can be retried in place")
+        await self._require_ready_dataset(task.dataset_id, user_id=user_id)
+        await self._rate_limiter.check_or_raise(scope="analysis_submit", user_id=user_id)
+        await self._broadcaster.clear_task_cancel(task_id)
+        await self._tasks.reset_for_replay(task_id, user_id=user_id, clear_checkpoint=True)
+        await self._publisher.publish(RK_AGENT_ANALYZE, {"task_id": task_id})
         return await self.get_task(task_id, user_id=user_id)
 
     async def delete_task(self, task_id: str, *, user_id: int) -> None:
@@ -139,7 +145,7 @@ class AnalysisService:
         """Worker entrypoint executing LangGraph nodes with per-node checkpointing & live stop."""
         bind_trace_context(task_id=task_id)
         task = await self._tasks.get_task(task_id)
-        if task is None or task.status in TERMINAL_STATUSES:
+        if task is None or task.status in task_stream.TERMINAL_STATUSES:
             return task
         if await self._broadcaster.is_task_cancelled(task_id):
             return task
@@ -190,7 +196,7 @@ class AnalysisService:
             raise
 
     def stream_task_events(self, task_id: str, *, user_id: int) -> AsyncIterator[dict[str, Any]]:
-        return stream_task_sse(
+        return task_stream.stream_task_sse(
             broadcaster=self._broadcaster,
             task_repo=self._tasks,
             task_id=task_id,
@@ -224,4 +230,4 @@ class AnalysisService:
     async def _emit(
         self, task_id: str, status: TaskStatus, stage: str, msg: str, ckpt: Any = None
     ) -> None:
-        await emit_task_progress(self._broadcaster, task_id, status, stage, msg, ckpt)
+        await task_stream.emit_task_progress(self._broadcaster, task_id, status, stage, msg, ckpt)

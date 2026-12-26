@@ -383,6 +383,37 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
+  async function retryTask(taskId: string): Promise<void> {
+    clearError();
+    liveProgress.value = [];
+    if (isDemoMode.value) {
+      const idx = tasks.value.findIndex((t) => t.id === taskId);
+      if (idx >= 0) {
+        const existing = tasks.value[idx];
+        const refreshed = structuredClone(DEMO_TASK);
+        refreshed.id = existing.id;
+        refreshed.dataset_id = existing.dataset_id;
+        refreshed.user_goal = existing.user_goal;
+        refreshed.mode = existing.mode;
+        tasks.value[idx] = refreshed;
+        selectTask(refreshed);
+      }
+      return;
+    }
+    isBusy.value = true;
+    try {
+      const updated = await apiClient.retryTask(taskId);
+      upsertTask(updated);
+      if (updated.status === "queued" || updated.status === "running") {
+        attachTaskStream(updated.id);
+      }
+    } catch (err) {
+      errorMessage.value = (err as Error).message;
+    } finally {
+      isBusy.value = false;
+    }
+  }
+
   async function startAnalysis(
     userGoal: string,
     mode: AnalysisMode
@@ -623,6 +654,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     removeDataset,
     removeTask,
     cancelTask,
+    retryTask,
     startAnalysis,
     upsertTask,
     focusEvidence,

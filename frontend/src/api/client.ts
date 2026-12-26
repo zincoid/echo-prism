@@ -168,6 +168,12 @@ export const apiClient = {
     });
   },
 
+  async retryTask(taskId: string): Promise<AnalysisTaskRecord> {
+    return apiFetch<AnalysisTaskRecord>(`/api/v1/tasks/${taskId}/retry`, {
+      method: "POST",
+    });
+  },
+
   async deleteTask(taskId: string): Promise<void> {
     return apiFetch<void>(`/api/v1/tasks/${taskId}`, {
       method: "DELETE",

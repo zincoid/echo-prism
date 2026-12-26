@@ -118,6 +118,9 @@ class StubContainer:
             update={"status": TaskStatus.CANCELLED, "current_stage": "cancelled"}
         )
 
+    async def retry_task(self, task_id: str, *, user_id: int) -> AnalysisTaskRecord:
+        return self.task.model_copy(update={"status": TaskStatus.QUEUED, "current_stage": "queued"})
+
     async def delete_task(self, task_id: str, *, user_id: int) -> None:
         return None
 
@@ -216,6 +219,10 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
         cancel_task = await client.post("/api/v1/tasks/task-001/cancel")
         assert cancel_task.status_code == 200
         assert cancel_task.json()["status"] == "cancelled"
+
+        retry_task = await client.post("/api/v1/tasks/task-001/retry")
+        assert retry_task.status_code == 202
+        assert retry_task.json()["status"] == "queued"
 
         del_task = await client.delete("/api/v1/tasks/task-001")
         assert del_task.status_code == 204

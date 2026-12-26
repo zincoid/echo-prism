@@ -42,6 +42,9 @@ class EventBroadcaster:
         await self._client.raw.set(self.cancel_key(task_id), "1", ex=ttl_seconds)
         await self.publish(self.cancel_channel(task_id), {"task_id": task_id, "cancelled": True})
 
+    async def clear_task_cancel(self, task_id: str) -> None:
+        await self._client.raw.delete(self.cancel_key(task_id))
+
     async def is_task_cancelled(self, task_id: str) -> bool:
         return bool(await self._client.raw.exists(self.cancel_key(task_id)))
 
