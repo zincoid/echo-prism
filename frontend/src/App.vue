@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   Layers,
-  Loader2,
   LogOut,
   PanelLeft,
   RotateCcw,
@@ -19,6 +18,7 @@ import {
 } from "lucide-vue-next";
 import AdminDlqModal from "./components/AdminDlqModal.vue";
 import AuthGate from "./components/AuthGate.vue";
+import DatasetIngestProgress from "./components/DatasetIngestProgress.vue";
 import DatasetSidebar from "./components/DatasetSidebar.vue";
 import EvidenceDrawer from "./components/EvidenceDrawer.vue";
 import FollowupPanel from "./components/FollowupPanel.vue";
@@ -468,20 +468,10 @@ async function rerunCurrentTask(): Promise<void> {
                 </span>
               </div>
 
-              <div
+              <DatasetIngestProgress
                 v-else
-                class="mt-5 rounded-xl bg-slate-50/90 border border-slate-200/70 px-4 py-3.5 flex items-center gap-3"
-              >
-                <Loader2 class="w-4 h-4 shrink-0 animate-spin text-indigo-600" />
-                <div class="space-y-0.5">
-                  <div class="text-xs font-medium text-slate-700">
-                    正在采集并整理数据…
-                  </div>
-                  <div class="text-xs text-slate-500">
-                    预处理完成后将自动就绪，无需手动刷新。
-                  </div>
-                </div>
-              </div>
+                :dataset="store.selectedDataset"
+              />
 
               <div
                 v-if="

@@ -149,6 +149,8 @@ class DatasetSummary(BaseModel):
     source_type: str
     source_uri: str = ""
     status: DatasetStatus
+    processing_stage: str = ""
+    processing_detail: str = ""
     metric_definitions: list[MetricDefinition] = Field(default_factory=list)
     stats: DatasetStats = Field(default_factory=DatasetStats)
     error_message: str | None = None

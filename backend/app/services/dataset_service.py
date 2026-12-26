@@ -69,14 +69,35 @@ class DatasetService:
         logger.info("dataset_enqueued", dataset_id=summary.id, source_type=spec.source_type)
         return summary, False
 
+    async def _attach_live_stages(self, summaries: list[DatasetSummary]) -> list[DatasetSummary]:
+        in_flight = [
+            s.id for s in summaries if s.status in {DatasetStatus.PENDING, DatasetStatus.PROCESSING}
+        ]
+        if not in_flight:
+            return summaries
+        stage_map = await self._broadcaster.get_dataset_stages(in_flight)
+        result: list[DatasetSummary] = []
+        for s in summaries:
+            if s.id in stage_map:
+                stage, detail = stage_map[s.id]
+                result.append(
+                    s.model_copy(update={"processing_stage": stage, "processing_detail": detail})
+                )
+            elif s.status == DatasetStatus.PENDING:
+                result.append(s.model_copy(update={"processing_stage": "queued"}))
+            else:
+                result.append(s)
+        return result
+
     async def get_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
         summary = await self._repo.get_summary(dataset_id, user_id=user_id)
         if summary is None:
             raise ResourceNotFoundError(f"Dataset {dataset_id} not found")
-        return summary
+        return (await self._attach_live_stages([summary]))[0]
 
     async def list_datasets(self, *, user_id: int) -> list[DatasetSummary]:
-        return await self._repo.list_by_user(user_id)
+        rows = await self._repo.list_by_user(user_id)
+        return await self._attach_live_stages(rows)
 
     async def delete_dataset(self, dataset_id: int, *, user_id: int) -> None:
         deleted = await self._repo.delete_dataset(dataset_id, user_id=user_id)
@@ -96,19 +117,17 @@ class DatasetService:
             return current
 
         await self._repo.mark_processing(dataset_id)
-        await self._notify(dataset_id, "processing", "Fetching and normalizing source data")
+        await self._notify(dataset_id, "fetching", "正在拉取内容与评论")
 
         try:
             adapter = self._registry.get(spec.source_type)
             canonical = await adapter.fetch(spec)
 
-            await self._notify(dataset_id, "cleaning", "Folding duplicate spam comments")
             raw_count = len(canonical.feedbacks)
+            await self._notify(dataset_id, "cleaning", f"已获取 {raw_count} 条评论")
             folded, fold_ratio = clean_and_fold_feedbacks(canonical.feedbacks)
 
-            await self._notify(
-                dataset_id, "enriching", "Running concurrent batch tagging and BGE-M3 embeddings"
-            )
+            await self._notify(dataset_id, "enriching", f"有效 {len(folded)} 条评论")
             tagged, (embedded_only, coverage) = await asyncio.gather(
                 self._tagger.tag_feedbacks(folded),
                 self._embedder.embed_feedbacks(folded),
@@ -118,9 +137,7 @@ class DatasetService:
                 for t, e in zip(tagged, embedded_only, strict=False)
             ]
 
-            await self._notify(
-                dataset_id, "clustering", "Running K-Means semantic topic clustering"
-            )
+            await self._notify(dataset_id, "clustering", f"归纳 {len(embedded_items)} 条评论主题")
             clustered_items, clusters = await self._clusterer.cluster_feedbacks(embedded_items)
 
             stats = DatasetStats(
@@ -153,6 +170,7 @@ class DatasetService:
             raise
 
     async def _notify(self, dataset_id: int, stage: str, message: str) -> None:
+        await self._broadcaster.set_dataset_stage(dataset_id, stage, message)
         channel = EventBroadcaster.dataset_channel(dataset_id)
         await self._broadcaster.publish(
             channel, {"dataset_id": dataset_id, "stage": stage, "message": message}

@@ -25,9 +25,16 @@ function statusDotClass(status: string): string {
   return "bg-indigo-500";
 }
 
-function statusText(status: string): string {
+function statusText(status: string, stage?: string): string {
   if (status === "pending") return "排队中";
-  if (status === "processing") return "解析中";
+  if (status === "processing") {
+    if (stage === "fetching") return "采集中";
+    if (stage === "cleaning") return "整理中";
+    if (stage === "enriching") return "标注中";
+    if (stage === "clustering") return "聚类中";
+    if (stage === "retrying") return "重试中";
+    return "处理中";
+  }
   if (status === "failed") return "失败";
   return "就绪";
 }
@@ -140,7 +147,7 @@ function taskStatusText(status: string): string {
                   class="inline-flex items-center gap-1 text-indigo-600 shrink-0"
                 >
                   <Loader2 class="w-3 h-3 animate-spin" />
-                  <span>{{ statusText(ds.status) }}</span>
+                  <span>{{ statusText(ds.status, ds.processing_stage) }}</span>
                 </span>
                 <span
                   v-else-if="ds.status === 'failed'"

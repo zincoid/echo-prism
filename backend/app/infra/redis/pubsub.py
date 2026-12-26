@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any, TypeVar
 
@@ -32,6 +32,36 @@ class EventBroadcaster:
     @staticmethod
     def dataset_channel(dataset_id: int) -> str:
         return f"echoprism:events:dataset:{dataset_id}"
+
+    @staticmethod
+    def dataset_stage_key(dataset_id: int) -> str:
+        return f"echoprism:dataset:stage:{dataset_id}"
+
+    async def set_dataset_stage(
+        self, dataset_id: int, stage: str, detail: str = "", ttl_seconds: int = 3600
+    ) -> None:
+        key = self.dataset_stage_key(dataset_id)
+        if stage in {"ready", "failed"}:
+            await self._client.raw.delete(key)
+            return
+        payload = json.dumps({"stage": stage, "detail": detail}, ensure_ascii=False)
+        await self._client.raw.set(key, payload, ex=ttl_seconds)
+
+    async def get_dataset_stages(self, dataset_ids: Sequence[int]) -> dict[int, tuple[str, str]]:
+        if not dataset_ids:
+            return {}
+        keys = [self.dataset_stage_key(did) for did in dataset_ids]
+        raw_vals = await self._client.raw.mget(keys)
+        out: dict[int, tuple[str, str]] = {}
+        for did, raw in zip(dataset_ids, raw_vals, strict=False):
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+                out[did] = (str(parsed.get("stage") or ""), str(parsed.get("detail") or ""))
+            except json.JSONDecodeError:
+                continue
+        return out
 
     async def publish(self, channel: str, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, ensure_ascii=False)

@@ -34,6 +34,8 @@ export interface DatasetSummary {
   source_type: string;
   source_uri: string;
   status: DatasetStatus;
+  processing_stage?: string;
+  processing_detail?: string;
   metric_definitions: MetricDefinition[];
   stats: DatasetStats;
   error_message: string | null;
