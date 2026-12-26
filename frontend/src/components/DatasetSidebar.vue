@@ -267,12 +267,22 @@ function taskStatusText(status: string): string {
                 {{ task.user_goal }}
               </div>
               <div class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Loader2
+                  v-if="task.status === 'queued' || task.status === 'running'"
+                  class="w-3 h-3 animate-spin text-indigo-500 shrink-0"
+                />
                 <span
+                  v-else-if="task.status !== 'completed'"
                   class="w-1.5 h-1.5 rounded-full shrink-0"
                   :class="statusDotClass(task.status)"
                 ></span>
                 <span
                   class="truncate"
+                  :class="
+                    task.status === 'queued' || task.status === 'running'
+                      ? 'text-indigo-600'
+                      : ''
+                  "
                   :title="task.report?.headline || taskStatusText(task.status)"
                 >
                   {{ task.report?.headline || taskStatusText(task.status) }}

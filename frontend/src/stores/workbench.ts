@@ -54,6 +54,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
 
   let stopSse: (() => void) | null = null;
   let datasetPollTimer: number | null = null;
+  let taskPollTimer: number | null = null;
   let followupAbortController: AbortController | null = null;
 
   const selectedDataset = computed<DatasetSummary | null>(
@@ -241,6 +242,54 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
   }
 
+  function scheduleTaskPollingIfNeeded(): void {
+    if (taskPollTimer !== null) {
+      window.clearTimeout(taskPollTimer);
+      taskPollTimer = null;
+    }
+    const datasetId = selectedDatasetId.value;
+    if (datasetId === null || isDemoMode.value) return;
+    const hasUnstreamedInFlight = selectedDatasetTasks.value.some(
+      (t) =>
+        (t.status === "queued" || t.status === "running") &&
+        !(stopSse !== null && currentTask.value?.id === t.id)
+    );
+    if (hasUnstreamedInFlight) {
+      taskPollTimer = window.setTimeout(() => {
+        void refreshCurrentDatasetTasks(datasetId);
+      }, 2000);
+    }
+  }
+
+  async function refreshCurrentDatasetTasks(datasetId: number): Promise<void> {
+    if (isDemoMode.value || selectedDatasetId.value !== datasetId) return;
+    try {
+      const list = await apiClient.listDatasetTasks(datasetId);
+      if (selectedDatasetId.value !== datasetId) return;
+      tasks.value = list.map((fresh) => {
+        if (currentTask.value && fresh.id === currentTask.value.id) {
+          const isStreamingCurrent =
+            stopSse !== null || activeFollowup.value?.taskId === fresh.id;
+          if (!isStreamingCurrent) {
+            if (
+              fresh.status !== currentTask.value.status ||
+              fresh.updated_at !== currentTask.value.updated_at
+            ) {
+              currentTask.value = fresh;
+              syncDefaultEvidence(fresh);
+            }
+          }
+          return currentTask.value;
+        }
+        return fresh;
+      });
+    } catch {
+      // Keep polling silently on transient background fetch failures
+    } finally {
+      scheduleTaskPollingIfNeeded();
+    }
+  }
+
   function syncDefaultEvidence(task: AnalysisTaskRecord | null): void {
     const keys = Object.keys(task?.report?.evidence_map ?? {});
     if (keys.length === 0) {
@@ -270,6 +319,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     ) {
       attachTaskStream(task.id);
     }
+    scheduleTaskPollingIfNeeded();
   }
 
   async function selectDataset(datasetId: number): Promise<void> {
@@ -282,6 +332,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       const list = await apiClient.listDatasetTasks(datasetId);
       if (selectedDatasetId.value === datasetId) {
         tasks.value = list;
+        scheduleTaskPollingIfNeeded();
       }
     } catch (err) {
       errorMessage.value = (err as Error).message;
@@ -441,6 +492,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     tasks.value = tasks.value.filter((t) => t.id !== taskId);
     if (currentTask.value?.id === taskId) {
       selectTask(selectedDatasetTasks.value[0] ?? null);
+    } else {
+      scheduleTaskPollingIfNeeded();
     }
   }
 
@@ -490,6 +543,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       if (updated.status === "queued" || updated.status === "running") {
         attachTaskStream(updated.id);
       }
+      scheduleTaskPollingIfNeeded();
     } catch (err) {
       errorMessage.value = (err as Error).message;
     } finally {
@@ -534,6 +588,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       if (!cached && (task.status === "queued" || task.status === "running")) {
         attachTaskStream(task.id);
       }
+      scheduleTaskPollingIfNeeded();
     } catch (err) {
       errorMessage.value = (err as Error).message;
     } finally {
@@ -586,10 +641,15 @@ export const useWorkbenchStore = defineStore("workbench", () => {
         }
       },
       onCompleted: (finalTask) => {
+        stopSse = null;
         upsertTask(finalTask);
       },
       onError: () => {
-        void apiClient.getTask(taskId).then(upsertTask).catch(() => undefined);
+        stopSse = null;
+        void apiClient
+          .getTask(taskId)
+          .then(upsertTask)
+          .catch(() => scheduleTaskPollingIfNeeded());
       },
     });
   }
@@ -601,10 +661,11 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     } else {
       tasks.value.unshift(updated);
     }
-    if (!currentTask.value || currentTask.value.id === updated.id) {
+    if (currentTask.value?.id === updated.id) {
       currentTask.value = updated;
       syncDefaultEvidence(updated);
     }
+    scheduleTaskPollingIfNeeded();
   }
 
   function focusEvidence(evidenceId: string): void {
@@ -789,6 +850,10 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     if (datasetPollTimer !== null) {
       window.clearTimeout(datasetPollTimer);
       datasetPollTimer = null;
+    }
+    if (taskPollTimer !== null) {
+      window.clearTimeout(taskPollTimer);
+      taskPollTimer = null;
     }
   }
 
