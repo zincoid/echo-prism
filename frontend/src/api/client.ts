@@ -93,6 +93,32 @@ export const apiClient = {
     setStoredToken(null);
   },
 
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<UserAccount> {
+    const res = await apiFetch<{ user: UserAccount; access_token: string }>(
+      "/api/v1/auth/password",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      }
+    );
+    setStoredToken(res.access_token);
+    return res.user;
+  },
+
+  async deleteAccount(password: string): Promise<void> {
+    await apiFetch<void>("/api/v1/auth/me", {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    });
+    setStoredToken(null);
+  },
+
   async listDatasets(): Promise<DatasetSummary[]> {
     return apiFetch<DatasetSummary[]>("/api/v1/datasets");
   },

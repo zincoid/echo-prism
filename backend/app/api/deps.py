@@ -64,7 +64,11 @@ class AppContainer:
         self.task_repo = TaskRepository(self.session_factory)
         self.failed_repo = FailedTaskRepository(self.session_factory)
 
-        self.auth_service = AuthService(user_repo=self.user_repo, session_store=self.session_store)
+        self.auth_service = AuthService(
+            user_repo=self.user_repo,
+            session_store=self.session_store,
+            broadcaster=self.broadcaster,
+        )
         self.dataset_service = DatasetService(
             registry=self.registry,
             dataset_repo=self.dataset_repo,

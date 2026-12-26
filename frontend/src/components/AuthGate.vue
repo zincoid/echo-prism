@@ -7,9 +7,23 @@ const store = useWorkbenchStore();
 const mode = ref<"login" | "register">("login");
 const username = ref("");
 const password = ref("");
+const confirmPassword = ref("");
+const localError = ref<string | null>(null);
+
+function switchMode(next: "login" | "register"): void {
+  mode.value = next;
+  confirmPassword.value = "";
+  localError.value = null;
+  store.clearError();
+}
 
 async function handleSubmit(): Promise<void> {
+  localError.value = null;
   if (!username.value.trim() || password.value.length < 8) return;
+  if (mode.value === "register" && password.value !== confirmPassword.value) {
+    localError.value = "两次输入的密码不一致";
+    return;
+  }
   await store.authenticate(mode.value, username.value.trim(), password.value);
 }
 </script>
@@ -51,7 +65,7 @@ async function handleSubmit(): Promise<void> {
               ? 'bg-white text-slate-900 shadow-xs'
               : 'text-slate-500 hover:text-slate-800'
           "
-          @click="mode = 'login'"
+          @click="switchMode('login')"
         >
           登录
         </button>
@@ -63,7 +77,7 @@ async function handleSubmit(): Promise<void> {
               ? 'bg-white text-slate-900 shadow-xs'
               : 'text-slate-500 hover:text-slate-800'
           "
-          @click="mode = 'register'"
+          @click="switchMode('register')"
         >
           注册
         </button>
@@ -79,6 +93,7 @@ async function handleSubmit(): Promise<void> {
             type="text"
             required
             minlength="3"
+            autocomplete="username"
             placeholder="3-32 位字母、数字或下划线"
             class="h-10 w-full rounded-xl bg-white border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none transition"
           />
@@ -93,16 +108,32 @@ async function handleSubmit(): Promise<void> {
             type="password"
             required
             minlength="8"
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
             placeholder="至少 8 位字符"
             class="h-10 w-full rounded-xl bg-white border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none transition"
           />
         </div>
 
+        <div v-if="mode === 'register'">
+          <label class="block text-xs font-medium text-slate-700 mb-1.5">
+            确认密码
+          </label>
+          <input
+            v-model="confirmPassword"
+            type="password"
+            required
+            minlength="8"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
+            class="h-10 w-full rounded-xl bg-white border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none transition"
+          />
+        </div>
+
         <p
-          v-if="store.errorMessage"
+          v-if="localError || store.errorMessage"
           class="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5"
         >
-          {{ store.errorMessage }}
+          {{ localError || store.errorMessage }}
         </p>
 
         <button

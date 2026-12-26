@@ -32,6 +32,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   const evidenceFilter = ref<"ALL" | "S" | "M" | "C" | "R">("ALL");
   const isEvidenceDrawerOpen = ref<boolean>(false);
   const isImportModalOpen = ref<boolean>(false);
+  const isAccountModalOpen = ref<boolean>(false);
   const isSidebarOpen = ref<boolean>(
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
   );
@@ -100,6 +101,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     activeEvidenceId.value = "M1";
     isEvidenceDrawerOpen.value = false;
     isImportModalOpen.value = false;
+    isAccountModalOpen.value = false;
     errorMessage.value = null;
   }
 
@@ -113,6 +115,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     failedTasks.value = [];
     isDlqOpen.value = false;
     isEvidenceDrawerOpen.value = false;
+    isAccountModalOpen.value = false;
     errorMessage.value = null;
     if (window.location.search.includes("demo")) {
       const url = new URL(window.location.href);
@@ -172,6 +175,35 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     failedTasks.value = [];
     isDlqOpen.value = false;
     isEvidenceDrawerOpen.value = false;
+    isAccountModalOpen.value = false;
+  }
+
+  async function changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    if (isDemoMode.value) return;
+    currentUser.value = await apiClient.changePassword(
+      currentPassword,
+      newPassword
+    );
+  }
+
+  async function deleteAccount(password: string): Promise<void> {
+    if (isDemoMode.value) return;
+    await apiClient.deleteAccount(password);
+    cleanupStreams();
+    currentUser.value = null;
+    datasets.value = [];
+    selectedDatasetId.value = null;
+    tasks.value = [];
+    currentTask.value = null;
+    failedTasks.value = [];
+    isDlqOpen.value = false;
+    isEvidenceDrawerOpen.value = false;
+    isImportModalOpen.value = false;
+    isAccountModalOpen.value = false;
+    errorMessage.value = null;
   }
 
   async function refreshDatasets(): Promise<void> {
@@ -669,6 +701,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     evidenceList,
     isEvidenceDrawerOpen,
     isImportModalOpen,
+    isAccountModalOpen,
     isSidebarOpen,
     failedTasks,
     isDlqOpen,
@@ -683,6 +716,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     bootstrap,
     authenticate,
     logout,
+    changePassword,
+    deleteAccount,
     refreshDatasets,
     selectDataset,
     selectTask,

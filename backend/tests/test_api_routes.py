@@ -32,6 +32,7 @@ class StubContainer:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.valid_token = "tok-123"
         self.user = UserAccount(
             id=1, username="alice", role=UserRole.ADMIN, created_at=datetime.now(UTC)
         )
@@ -78,11 +79,32 @@ class StubContainer:
         return self.user, "tok-123"
 
     async def authenticate_token(self, token: str | None) -> UserAccount:
-        if token != "tok-123":
+        if token != self.valid_token:
             raise AuthenticationError("Invalid session")
         return self.user
 
     async def logout(self, token: str | None) -> None:
+        return None
+
+    async def change_password(
+        self,
+        *,
+        user_id: int,
+        current_password: str,
+        new_password: str,
+        current_token: str | None = None,
+    ) -> str:
+        self.valid_token = "tok-456"
+        return self.valid_token
+
+    async def delete_account(
+        self,
+        *,
+        user_id: int,
+        password: str,
+        current_token: str | None = None,
+    ) -> None:
+        self.valid_token = ""
         return None
 
     def supported_sources(self) -> list[str]:
@@ -240,3 +262,23 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
 
         del_task = await client.delete("/api/v1/tasks/task-001")
         assert del_task.status_code == 204
+
+        chg_pwd = await client.post(
+            "/api/v1/auth/password",
+            json={"current_password": "securepassword", "new_password": "newsecurepassword"},
+        )
+        assert chg_pwd.status_code == 200
+        assert chg_pwd.json()["access_token"] == "tok-456"
+
+        me_after = await client.get("/api/v1/auth/me")
+        assert me_after.status_code == 200
+
+        del_me = await client.request(
+            "DELETE",
+            "/api/v1/auth/me",
+            json={"password": "newsecurepassword"},
+        )
+        assert del_me.status_code == 204
+
+        me_gone = await client.get("/api/v1/auth/me")
+        assert me_gone.status_code == 401

@@ -17,6 +17,7 @@ import {
   X,
   XCircle,
 } from "lucide-vue-next";
+import AccountSettingsModal from "./components/AccountSettingsModal.vue";
 import AdminDlqModal from "./components/AdminDlqModal.vue";
 import AuthGate from "./components/AuthGate.vue";
 import DatasetIngestProgress from "./components/DatasetIngestProgress.vue";
@@ -249,12 +250,25 @@ async function rerunCurrentTask(): Promise<void> {
         <div class="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
 
         <div class="flex items-center gap-1.5">
-          <div
-            class="h-8 w-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center"
-            :title="store.currentUser.username"
+          <button
+            type="button"
+            aria-label="账号设置"
+            :disabled="store.isDemoMode"
+            class="h-8 w-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center justify-center transition"
+            :class="
+              store.isDemoMode
+                ? 'cursor-default opacity-80'
+                : 'hover:bg-slate-200/80 hover:border-slate-300 cursor-pointer'
+            "
+            :title="
+              store.isDemoMode
+                ? `${store.currentUser.username}（离线演示）`
+                : `${store.currentUser.username} · 账号设置`
+            "
+            @click="store.isAccountModalOpen = true"
           >
             {{ userInitial }}
-          </div>
+          </button>
           <button
             type="button"
             aria-label="退出登录"
@@ -622,6 +636,7 @@ async function rerunCurrentTask(): Promise<void> {
       <EvidenceDrawer />
     </div>
 
+    <AccountSettingsModal />
     <ImportDatasetModal />
     <AdminDlqModal />
   </div>

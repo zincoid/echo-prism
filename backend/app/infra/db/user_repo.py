@@ -1,12 +1,13 @@
 """User persistence repository."""
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.domain.dataset import UserAccount, UserRole
+from app.domain.analysis import TaskStatus
+from app.domain.dataset import DatasetStatus, UserAccount, UserRole
 from app.domain.errors import ValidationFailedError
-from app.infra.db.models import UserModel
+from app.infra.db.models import AnalysisTaskModel, DatasetModel, UserModel
 
 
 def _to_account(row: UserModel) -> UserAccount:
@@ -36,6 +37,53 @@ class UserRepository:
             if row is None:
                 return None
             return _to_account(row), row.password_hash
+
+    async def get_with_password_by_id(self, user_id: int) -> tuple[UserAccount, str] | None:
+        async with self._session_factory() as session:
+            row = await session.get(UserModel, user_id)
+            if row is None:
+                return None
+            return _to_account(row), row.password_hash
+
+    async def update_password(self, *, user_id: int, password_hash: str) -> bool:
+        async with self._session_factory() as session:
+            stmt = (
+                update(UserModel).where(UserModel.id == user_id).values(password_hash=password_hash)
+            )
+            res = await session.execute(stmt)
+            await session.commit()
+            return bool(res.rowcount)
+
+    async def list_active_work_ids(self, user_id: int) -> tuple[list[int], list[str]]:
+        async with self._session_factory() as session:
+            ds_stmt = select(DatasetModel.id).where(
+                DatasetModel.user_id == user_id,
+                DatasetModel.status.in_(
+                    (DatasetStatus.PENDING.value, DatasetStatus.PROCESSING.value)
+                ),
+            )
+            task_stmt = select(AnalysisTaskModel.id).where(
+                AnalysisTaskModel.user_id == user_id,
+                AnalysisTaskModel.status.in_((TaskStatus.QUEUED.value, TaskStatus.RUNNING.value)),
+            )
+            ds_ids = list((await session.scalars(ds_stmt)).all())
+            task_ids = list((await session.scalars(task_stmt)).all())
+            return ds_ids, task_ids
+
+    async def delete_user(self, user_id: int) -> bool:
+        async with self._session_factory() as session:
+            row = await session.get(UserModel, user_id)
+            if row is None:
+                return False
+            if row.role == UserRole.ADMIN.value:
+                admin_count = await session.scalar(
+                    select(func.count(UserModel.id)).where(UserModel.role == UserRole.ADMIN.value)
+                )
+                if (admin_count or 0) <= 1:
+                    raise ValidationFailedError("Cannot delete the last administrator account")
+            res = await session.execute(delete(UserModel).where(UserModel.id == user_id))
+            await session.commit()
+            return bool(res.rowcount)
 
     async def create_user(
         self,
