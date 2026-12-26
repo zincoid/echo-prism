@@ -264,19 +264,18 @@ function taskStatusText(status: string): string {
 
             <div class="min-w-0 flex-1">
               <div class="pr-6 text-[13px] leading-snug line-clamp-2">
-                {{ task.report?.headline || task.user_goal }}
+                {{ task.user_goal }}
               </div>
               <div class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
                 <span
                   class="w-1.5 h-1.5 rounded-full shrink-0"
                   :class="statusDotClass(task.status)"
                 ></span>
-                <span class="truncate">
-                  {{
-                    task.report?.headline
-                      ? task.user_goal
-                      : taskStatusText(task.status)
-                  }}
+                <span
+                  class="truncate"
+                  :title="task.report?.headline || taskStatusText(task.status)"
+                >
+                  {{ task.report?.headline || taskStatusText(task.status) }}
                 </span>
               </div>
             </div>

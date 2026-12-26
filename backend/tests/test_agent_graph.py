@@ -435,6 +435,44 @@ async def test_streaming_followup_includes_report_sections_and_emits_events() ->
     assert "R1" in final["turn"].new_evidence
 
 
+async def test_followup_recovers_from_leaked_dsml_tool_markup() -> None:
+    reader = InMemoryAnalyticsReader()
+    llm = ScriptedAgentLLM()
+    runner = AttributionGraphRunner(llm=llm, max_tool_steps=8, max_critic_rounds=2)
+    _, report, _, _ = await runner.run(
+        reader=reader, user_goal="分析耳机续航槽点", mode=AnalysisMode.TOPIC_MINING
+    )
+
+    class LeakingDsmlLLM(ScriptedAgentLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        async def stream_with_tools(self, *, messages: Sequence[Any], tools: Sequence[Any]):
+            self.calls += 1
+            if self.calls == 1:
+                leaked = '<｜DSML｜calls><｜DSML｜invoke name="query_dataset_sql"></｜DSML｜calls>'
+                yield ("token", "<｜")
+                yield ("done", (AIMessage(content=leaked), TokenUsage(total_tokens=15)))
+                return
+            assert tools == []
+            clean = "根据已有数据，高赞负面评论聚焦开启降噪后续航缩水 [C1]。"
+            yield ("token", clean)
+            yield ("done", (AIMessage(content=clean), TokenUsage(total_tokens=20)))
+
+    followup_runner = GroundedFollowupRunner(LeakingDsmlLLM())
+    events = [
+        ev
+        async for ev in followup_runner.ask_stream(
+            reader=reader, report=report, prior_turns=[], question="展开看看高赞原话"
+        )
+    ]
+    assert any(e["type"] == "reset" for e in events)
+    final = next(e for e in events if e["type"] == "result")
+    assert "DSML" not in final["turn"].answer
+    assert "续航缩水" in final["turn"].answer
+
+
 async def test_overview_summary_numbers_and_fallback_chart_selection() -> None:
     reader = InMemoryAnalyticsReader()
     catalog = EvidenceCatalog()

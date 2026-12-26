@@ -1,6 +1,7 @@
 """OpenAI-compatible LLMGateway built on `langchain-openai` with native Pydantic binding."""
 
 import json
+import re
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, TypeVar
 
@@ -15,6 +16,7 @@ from app.logging import get_logger
 
 logger = get_logger(__name__)
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+_LEAKED_MARKUP_RE = re.compile(r"<\s*/?\s*[|｜]\s*(?:DSML|tool[_\u2581]calls?)", re.IGNORECASE)
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -169,15 +171,21 @@ class OpenAICompatibleLLMGateway:
         bound = self._reasoning.bind_tools(list(tools)) if tools else self._reasoning
         merged: Any = None
         saw_tool_chunks = False
+        leaked_markup = False
+        seen_text = ""
         try:
             async for chunk in bound.astream(list(messages)):
                 merged = chunk if merged is None else merged + chunk
                 if getattr(chunk, "tool_call_chunks", None):
                     saw_tool_chunks = True
-                if not saw_tool_chunks:
+                if not saw_tool_chunks and not leaked_markup:
                     delta = _chunk_text(chunk)
                     if delta:
-                        yield ("token", delta)
+                        seen_text += delta
+                        if _LEAKED_MARKUP_RE.search(seen_text):
+                            leaked_markup = True
+                        else:
+                            yield ("token", delta)
         except Exception as exc:
             raise TransientError(f"LLM streaming invocation failed: {exc}") from exc
         if merged is None:

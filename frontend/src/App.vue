@@ -169,11 +169,32 @@ async function rerunCurrentTask(): Promise<void> {
         </div>
 
         <template v-if="store.selectedDataset">
-          <span class="text-slate-300 select-none">/</span>
-          <span
-            class="text-sm text-slate-600 font-medium truncate max-w-xs sm:max-w-md"
+          <span class="text-slate-300 select-none shrink-0">/</span>
+          <button
+            v-if="store.currentTask"
+            type="button"
+            class="text-sm text-slate-700 hover:text-slate-950 font-medium truncate max-w-[140px] sm:max-w-[200px] transition cursor-pointer"
+            :title="`返回 ${store.selectedDataset.name} 概览`"
+            @click="store.selectTask(null)"
           >
             {{ store.selectedDataset.name }}
+          </button>
+          <span
+            v-else
+            class="text-sm text-slate-700 font-medium truncate max-w-xs sm:max-w-md"
+            :title="store.selectedDataset.name"
+          >
+            {{ store.selectedDataset.name }}
+          </span>
+        </template>
+
+        <template v-if="store.selectedDataset && store.currentTask">
+          <span class="text-slate-300 select-none shrink-0">/</span>
+          <span
+            class="text-sm text-slate-700 font-medium truncate max-w-[160px] sm:max-w-xs md:max-w-sm"
+            :title="store.currentTask.user_goal"
+          >
+            {{ store.currentTask.user_goal }}
           </span>
         </template>
 

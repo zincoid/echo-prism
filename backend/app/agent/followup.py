@@ -19,32 +19,34 @@ _TOOL_STATUS_MAP: dict[str, tuple[str, str]] = {
     "get_feedback_thread": ("thread", "正在展开评论楼中楼对话..."),
     "get_dataset_overview": ("querying", "正在读取数据集全局概览..."),
 }
+_LEAKED_TOOL_MARKUP_RE = re.compile(r"<\s*/?\s*[|｜]\s*(?:DSML|tool[_\u2581]calls?)", re.IGNORECASE)
 
 
 def _extract_text(message: Any) -> str:
     content = getattr(message, "content", "")
-    if isinstance(content, str):
-        return content.strip()
     if isinstance(content, list):
-        parts = [
-            str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content
-        ]
-        return "".join(parts).strip()
+        content = "".join(
+            str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content
+        )
     return str(content or "").strip()
 
 
 def _format_report_sections(report: AnalysisReport) -> str:
-    lines: list[str] = []
-    for sec in report.sections[:6]:
-        pts = "；".join(p[:120] for p in sec.supporting_points[:3])
-        suffix = f"（要点：{pts}）" if pts else ""
-        lines.append(f"- {sec.heading}：{sec.claim[:260]}{suffix}")
+    lines = [
+        f"- {s.heading}：{s.claim[:260]}"
+        + (
+            f"（要点：{'；'.join(p[:120] for p in s.supporting_points[:3])}）"
+            if s.supporting_points
+            else ""
+        )
+        for s in report.sections[:6]
+    ]
     return "\n".join(lines) if lines else "(无章节摘要)"
 
 
 def _tool_status_for(tool_calls: list[dict[str, Any]]) -> tuple[str, str]:
-    names = [str(tc.get("name") or "") for tc in tool_calls]
-    for name in names:
+    for tc in tool_calls:
+        name = str(tc.get("name") or "")
         if name in _TOOL_STATUS_MAP:
             return _TOOL_STATUS_MAP[name]
     return ("querying", "正在调用工具检索证据...")
@@ -55,19 +57,16 @@ async def _run_tool_calls(
 ) -> list[ToolMessage]:
     results: list[ToolMessage] = []
     for tc in tool_calls:
-        name = str(tc.get("name") or "")
-        tc_id = str(tc.get("id") or name)
+        name, tc_id = str(tc.get("name") or ""), str(tc.get("id") or tc.get("name") or "")
         tool_obj = tools_by_name.get(name)
         if tool_obj is None:
-            results.append(
-                ToolMessage(content=f"Unknown tool '{name}'", tool_call_id=tc_id, name=name)
-            )
-            continue
-        try:
-            res = await tool_obj.ainvoke(tc.get("args") or {})
-            content = res if isinstance(res, str) else str(res)
-        except Exception as exc:
-            content = f"Tool error ({name}): {exc}"
+            content = f"Unknown tool '{name}'"
+        else:
+            try:
+                res = await tool_obj.ainvoke(tc.get("args") or {})
+                content = res if isinstance(res, str) else str(res)
+            except Exception as exc:
+                content = f"Tool error ({name}): {exc}"
         results.append(ToolMessage(content=content, tool_call_id=tc_id, name=name))
     return results
 
@@ -132,11 +131,10 @@ class GroundedFollowupRunner:
         yield {"type": "status", "stage": "thinking", "message": "正在结合报告与证据分析问题..."}
 
         raw_answer = ""
-        for round_idx in range(self._max_rounds + 1):
-            active_tools = tools if round_idx < self._max_rounds else []
+        for _ in range(self._max_rounds):
             emitted_tokens = False
             ai_msg: Any = None
-            async for kind, payload in self._step_llm(messages, active_tools):
+            async for kind, payload in self._step_llm(messages, tools):
                 if kind == "token":
                     emitted_tokens = True
                     yield {"type": "token", "delta": payload}
@@ -148,7 +146,7 @@ class GroundedFollowupRunner:
                 break
             messages.append(ai_msg)
 
-            if ai_msg.tool_calls and active_tools:
+            if ai_msg.tool_calls:
                 if emitted_tokens:
                     yield {"type": "reset"}
                 stage, status_msg = _tool_status_for(list(ai_msg.tool_calls))
@@ -161,7 +159,13 @@ class GroundedFollowupRunner:
                 }
                 continue
 
-            raw_answer = _extract_text(ai_msg)
+            candidate = _extract_text(ai_msg)
+            if _LEAKED_TOOL_MARKUP_RE.search(candidate):
+                if emitted_tokens:
+                    yield {"type": "reset"}
+                raw_answer = ""
+                break
+            raw_answer = candidate
             break
 
         if not raw_answer:
@@ -170,9 +174,14 @@ class GroundedFollowupRunner:
                 SystemMessage(content=FOLLOWUP_SYSTEM_PROMPT),
                 HumanMessage(
                     content=(
-                        f"Question: {question}\n"
+                        f"Existing Report Headline: {report.headline}\n"
+                        f"Existing Report Sections:\n{sections_str}\n\n"
                         f"Updated Evidence Catalog:\n{catalog.render_prompt_digest()}\n"
-                        "Write a complete grounded Chinese answer with inline citations."
+                        f"Recent Follow-ups:\n{history_str or '(none)'}\n\n"
+                        f"Question: {question}\n"
+                        "All evidence has been gathered. Write a complete, well-structured "
+                        "Chinese Markdown answer with inline citations [S*]/[M*]/[C*]/[R*]. "
+                        "Do NOT output any tool call syntax or XML tags."
                     )
                 ),
             ]

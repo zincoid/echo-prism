@@ -155,46 +155,57 @@ const MARKDOWN_PROSE_CLASS =
 
     <div
       v-if="task.followups.length > 0 || activeStream"
-      class="space-y-4 divide-y divide-slate-100"
+      class="space-y-4"
     >
       <div
         v-for="(turn, idx) in task.followups"
         :key="idx"
-        class="pt-4 first:pt-0 space-y-2.5"
+        class="space-y-4"
       >
-        <div class="text-sm font-semibold text-slate-900">
-          {{ turn.question }}
-        </div>
-        <div
-          :class="MARKDOWN_PROSE_CLASS"
-          v-html="renderGroundedBlockMarkdown(turn.answer)"
-        ></div>
-
-        <div
-          v-if="newEvidenceEntries(turn).length > 0"
-          class="flex flex-wrap items-center gap-1.5 pt-0.5"
-        >
-          <span class="text-[11px] text-slate-400">本次新增溯源</span>
-          <button
-            v-for="ev in newEvidenceEntries(turn)"
-            :key="ev.evidence_id"
-            type="button"
-            :title="ev.title"
-            class="h-6 px-2 rounded-md text-[11px] font-mono font-medium bg-indigo-50/80 text-indigo-700 border border-indigo-200/70 hover:bg-indigo-100 transition inline-flex items-center gap-1 cursor-pointer"
-            @click.stop="store.focusEvidence(ev.evidence_id)"
+        <div class="flex justify-end">
+          <div
+            class="max-w-[85%] rounded-xl bg-indigo-50/90 border border-indigo-200/70 px-4 py-2.5 text-sm font-medium text-slate-900 leading-relaxed whitespace-pre-wrap break-words"
           >
-            <span>{{ ev.evidence_id }}</span>
-            <span class="font-sans text-indigo-600/80 max-w-[140px] truncate">
-              {{ ev.title }}
-            </span>
-          </button>
+            {{ turn.question }}
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div
+            :class="MARKDOWN_PROSE_CLASS"
+            v-html="renderGroundedBlockMarkdown(turn.answer)"
+          ></div>
+
+          <div
+            v-if="newEvidenceEntries(turn).length > 0"
+            class="flex flex-wrap items-center gap-1.5"
+          >
+            <span class="text-[11px] text-slate-400">本次新增溯源</span>
+            <button
+              v-for="ev in newEvidenceEntries(turn)"
+              :key="ev.evidence_id"
+              type="button"
+              :title="ev.title"
+              class="h-6 px-2 rounded-md text-[11px] font-mono font-medium bg-indigo-50/80 text-indigo-700 border border-indigo-200/70 hover:bg-indigo-100 transition inline-flex items-center gap-1 cursor-pointer"
+              @click.stop="store.focusEvidence(ev.evidence_id)"
+            >
+              <span>{{ ev.evidence_id }}</span>
+              <span class="font-sans text-indigo-600/80 max-w-[140px] truncate">
+                {{ ev.title }}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- Live Streaming Follow-up Turn -->
-      <div v-if="activeStream" class="pt-4 first:pt-0 space-y-2.5">
-        <div class="text-sm font-semibold text-slate-900">
-          {{ activeStream.question }}
+      <div v-if="activeStream" class="space-y-4">
+        <div class="flex justify-end">
+          <div
+            class="max-w-[85%] rounded-xl bg-indigo-50/90 border border-indigo-200/70 px-4 py-2.5 text-sm font-medium text-slate-900 leading-relaxed whitespace-pre-wrap break-words"
+          >
+            {{ activeStream.question }}
+          </div>
         </div>
         <div :class="MARKDOWN_PROSE_CLASS">
           <div
