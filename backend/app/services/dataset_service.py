@@ -1,0 +1,154 @@
+"""Polymorphic dataset ingestion, deduplication, and 4-stage batch enrichment orchestration."""
+
+import asyncio
+from collections import Counter
+
+from app.datasources.registry import DataSourceRegistry
+from app.domain.dataset import DatasetStats, DatasetStatus, DatasetSummary, SourceSpec
+from app.domain.errors import PermanentError, ResourceNotFoundError
+from app.domain.ports import LLMGateway
+from app.infra.db.dataset_repo import DatasetRepository
+from app.infra.mq.publisher import MqPublisher
+from app.infra.mq.topology import RK_DATASET_INGEST
+from app.infra.redis.pubsub import EventBroadcaster
+from app.infra.redis.rate_limit import SlidingWindowRateLimiter
+from app.logging import bind_trace_context, get_logger
+from app.pipeline.cleaner import clean_and_fold_feedbacks
+from app.pipeline.clusterer import FeedbackClusterer
+from app.pipeline.embedder import FeedbackEmbedder
+from app.pipeline.tagger import FeedbackTagger
+
+logger = get_logger(__name__)
+
+
+class DatasetService:
+    """Coordinates dataset validation, active-hash deduplication, and worker enrichment."""
+
+    def __init__(
+        self,
+        *,
+        registry: DataSourceRegistry,
+        dataset_repo: DatasetRepository,
+        publisher: MqPublisher,
+        broadcaster: EventBroadcaster,
+        rate_limiter: SlidingWindowRateLimiter,
+        llm: LLMGateway,
+        embedding_dim: int = 1024,
+    ) -> None:
+        self._registry = registry
+        self._repo = dataset_repo
+        self._publisher = publisher
+        self._broadcaster = broadcaster
+        self._rate_limiter = rate_limiter
+        self._tagger = FeedbackTagger(llm)
+        self._embedder = FeedbackEmbedder(llm, expected_dim=embedding_dim)
+        self._clusterer = FeedbackClusterer(llm)
+
+    def supported_sources(self) -> list[str]:
+        return self._registry.list_types()
+
+    async def submit_dataset(
+        self, *, user_id: int, spec: SourceSpec
+    ) -> tuple[DatasetSummary, bool]:
+        """Validate and enqueue a dataset; returns `(summary, reused_existing)`."""
+        adapter = self._registry.get(spec.source_type)
+        content_hash = adapter.compute_fingerprint(spec)
+
+        existing = await self._repo.find_active_by_hash(user_id, content_hash)
+        if existing is not None:
+            logger.info("dataset_reused_by_hash", dataset_id=existing.id, user_id=user_id)
+            return existing, True
+
+        await self._rate_limiter.check_or_raise(scope="dataset_submit", user_id=user_id)
+        await adapter.validate(spec)
+
+        summary = await self._repo.create_pending(
+            user_id=user_id, spec=spec, content_hash=content_hash
+        )
+        await self._publisher.publish(RK_DATASET_INGEST, {"dataset_id": summary.id})
+        logger.info("dataset_enqueued", dataset_id=summary.id, source_type=spec.source_type)
+        return summary, False
+
+    async def get_dataset(self, dataset_id: int, *, user_id: int) -> DatasetSummary:
+        summary = await self._repo.get_summary(dataset_id, user_id=user_id)
+        if summary is None:
+            raise ResourceNotFoundError(f"Dataset {dataset_id} not found")
+        return summary
+
+    async def list_datasets(self, *, user_id: int) -> list[DatasetSummary]:
+        return await self._repo.list_by_user(user_id)
+
+    async def delete_dataset(self, dataset_id: int, *, user_id: int) -> None:
+        deleted = await self._repo.delete_dataset(dataset_id, user_id=user_id)
+        if not deleted:
+            raise ResourceNotFoundError(f"Dataset {dataset_id} not found")
+
+    async def process_ingestion(self, dataset_id: int) -> DatasetSummary:
+        """Worker entrypoint: polymorphic fetch -> clean -> tag & embed -> cluster -> commit."""
+        bind_trace_context(dataset_id=dataset_id)
+        loaded = await self._repo.load_source_spec(dataset_id)
+        if loaded is None:
+            raise PermanentError(f"Dataset {dataset_id} no longer exists")
+        current, spec = loaded
+        if current.status == DatasetStatus.READY:
+            return current
+
+        await self._repo.mark_processing(dataset_id)
+        await self._notify(dataset_id, "processing", "Fetching and normalizing source data")
+
+        try:
+            adapter = self._registry.get(spec.source_type)
+            canonical = await adapter.fetch(spec)
+
+            await self._notify(dataset_id, "cleaning", "Folding duplicate spam comments")
+            raw_count = len(canonical.feedbacks)
+            folded, fold_ratio = clean_and_fold_feedbacks(canonical.feedbacks)
+
+            await self._notify(
+                dataset_id, "enriching", "Running concurrent batch tagging and BGE-M3 embeddings"
+            )
+            tagged, (embedded_only, coverage) = await asyncio.gather(
+                self._tagger.tag_feedbacks(folded),
+                self._embedder.embed_feedbacks(folded),
+            )
+            embedded_items = [
+                t.model_copy(update={"embedding": e.embedding})
+                for t, e in zip(tagged, embedded_only, strict=False)
+            ]
+
+            await self._notify(
+                dataset_id, "clustering", "Running K-Means semantic topic clustering"
+            )
+            clustered_items, clusters = await self._clusterer.cluster_feedbacks(embedded_items)
+
+            stats = DatasetStats(
+                item_count=len(canonical.items),
+                raw_feedback_count=raw_count,
+                unique_feedback_count=len(clustered_items),
+                spam_fold_ratio=fold_ratio,
+                cluster_count=len(clusters),
+                embedding_coverage=coverage,
+                sentiment_dist=dict(Counter(fb.sentiment.value for fb in clustered_items)),
+                intent_dist=dict(Counter(fb.intent.value for fb in clustered_items)),
+            )
+            ready = await self._repo.save_ingested_data(
+                dataset_id=dataset_id,
+                name=canonical.name,
+                metric_definitions=canonical.metric_definitions,
+                stats=stats,
+                items=canonical.items,
+                feedbacks=clustered_items,
+                clusters=clusters,
+            )
+            await self._notify(dataset_id, "ready", "Dataset ready for attribution analysis")
+            return ready
+        except Exception as exc:
+            await self._repo.mark_failed(dataset_id, str(exc))
+            await self._notify(dataset_id, "failed", str(exc)[:300])
+            raise
+
+    async def _notify(self, dataset_id: int, stage: str, message: str) -> None:
+        channel = EventBroadcaster.dataset_channel(dataset_id)
+        await self._broadcaster.publish(
+            channel, {"dataset_id": dataset_id, "stage": stage, "message": message}
+        )

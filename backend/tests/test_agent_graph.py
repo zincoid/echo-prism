@@ -1,0 +1,347 @@
+"""Unit tests for LangGraph cyclic attribution agent, verifier, crash resume, and follow-up."""
+
+from collections.abc import Sequence
+from typing import Any, TypeVar
+
+from langchain_core.messages import AIMessage
+from pydantic import BaseModel
+
+from app.agent.followup import FollowupAnswerDraft, GroundedFollowupRunner
+from app.agent.graph import AttributionGraphRunner
+from app.agent.nodes import PlanDraft, ReportDraft
+from app.domain.analysis import (
+    AnalysisMode,
+    ChartIntent,
+    CriticVerdict,
+    ReportSection,
+    TaskStatus,
+    TokenUsage,
+)
+from app.domain.dataset import (
+    ContentItem,
+    DatasetStats,
+    FeedbackCluster,
+    FeedbackItem,
+    IntentLabel,
+    MetricDefinition,
+    SentimentLabel,
+)
+from app.domain.ports import (
+    DatasetOverviewSnapshot,
+    FeedbackSearchQuery,
+    FeedbackThread,
+    SqlQueryResult,
+)
+
+SchemaT = TypeVar("SchemaT", bound=BaseModel)
+
+
+class InMemoryAnalyticsReader:
+    """Pure in-memory AnalyticsReader verifying zero DB dependency in `app/agent/`."""
+
+    async def get_overview(self, item_key: str | None = None) -> DatasetOverviewSnapshot:
+        return DatasetOverviewSnapshot(
+            dataset_name="Air Buds Pro 3 首发评测",
+            source_type="csv_package",
+            metric_definitions=[
+                MetricDefinition(key="favorite_count", label="Favorites", value_type="int")
+            ],
+            stats=DatasetStats(
+                item_count=1,
+                raw_feedback_count=120,
+                unique_feedback_count=100,
+                spam_fold_ratio=0.1667,
+                cluster_count=2,
+                sentiment_dist={"negative": 55, "positive": 30, "neutral": 15},
+                intent_dist={"complaint": 50, "praise": 30, "question": 20},
+            ),
+            items=[
+                ContentItem(
+                    item_key="POST-101",
+                    headline="Air Buds Pro 3 首发体验",
+                    view_count=482000,
+                    like_count=26400,
+                    share_count=5120,
+                    comment_count=100,
+                    ext_metrics={"favorite_count": 14900},
+                )
+            ],
+            top_clusters=[
+                FeedbackCluster(
+                    cluster_id=0,
+                    topic_label="降噪续航缩水",
+                    topic_summary="用户集中吐槽开启降噪后续航仅4小时。",
+                    feedback_count=55,
+                    ratio=0.55,
+                    total_likes=980,
+                    sentiment_dist={"negative": 55},
+                ),
+                FeedbackCluster(
+                    cluster_id=1,
+                    topic_label="低频降噪舒适",
+                    topic_summary="通勤地铁低频降噪表现获好评。",
+                    feedback_count=30,
+                    ratio=0.30,
+                    total_likes=420,
+                    sentiment_dist={"positive": 30},
+                ),
+            ],
+        )
+
+    async def execute_readonly_sql(self, sql: str) -> SqlQueryResult:
+        return SqlQueryResult(
+            executed_sql=sql,
+            columns=["sentiment", "cnt"],
+            rows=[
+                {"sentiment": "negative", "cnt": 55},
+                {"sentiment": "positive", "cnt": 30},
+                {"sentiment": "neutral", "cnt": 15},
+            ],
+        )
+
+    async def search_feedbacks(self, params: FeedbackSearchQuery) -> list[FeedbackItem]:
+        return [
+            FeedbackItem(
+                feedback_key="FB-1001",
+                item_key="POST-101",
+                author_name="路人甲",
+                raw_text="开启深度降噪后单次续航只有4个小时出头，缩水明显！",
+                clean_text="开启深度降噪后单次续航只有4个小时出头，缩水明显！",
+                like_count=428,
+                sentiment=SentimentLabel.NEGATIVE,
+                intent=IntentLabel.COMPLAINT,
+                aspect="续航功耗",
+            )
+        ]
+
+    async def get_feedback_thread(self, feedback_key: str) -> FeedbackThread | None:
+        root = FeedbackItem(
+            feedback_key="FB-1001",
+            item_key="POST-101",
+            author_name="路人甲",
+            raw_text="开启深度降噪后单次续航只有4个小时出头！",
+            like_count=428,
+        )
+        reply = FeedbackItem(
+            feedback_key="FB-1003",
+            item_key="POST-101",
+            parent_key="FB-1001",
+            author_name="固件测试员",
+            raw_text="关掉头部追踪能回到5小时左右。",
+            like_count=94,
+        )
+        return FeedbackThread(root=root, replies=[reply])
+
+
+class ScriptedAgentLLM:
+    """Deterministic scripted LLM testing critic loop-back and fake citation stripping."""
+
+    def __init__(self) -> None:
+        self.tool_turn = 0
+        self.critic_turn = 0
+
+    async def invoke_with_tools(
+        self, *, messages: Sequence[Any], tools: Sequence[Any]
+    ) -> tuple[Any, TokenUsage]:
+        self.tool_turn += 1
+        if self.tool_turn == 1:
+            msg = AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "call_1", "name": "get_dataset_overview", "args": {}},
+                    {
+                        "id": "call_2",
+                        "name": "query_dataset_sql",
+                        "args": {
+                            "sql": (
+                                "SELECT sentiment, COUNT(*) AS cnt "
+                                "FROM v_feedbacks GROUP BY sentiment"
+                            ),
+                            "purpose": "情感分布统计",
+                        },
+                    },
+                ],
+            )
+            return msg, TokenUsage(prompt_tokens=100, completion_tokens=30, total_tokens=130)
+        if self.tool_turn == 3:
+            msg = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_3",
+                        "name": "search_feedbacks",
+                        "args": {"query": "续航", "sentiment": "negative", "limit": 5},
+                    }
+                ],
+            )
+            return msg, TokenUsage(prompt_tokens=110, completion_tokens=25, total_tokens=135)
+        return AIMessage(content="Investigation complete."), TokenUsage(total_tokens=40)
+
+    async def generate_structured(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        schema: type[SchemaT],
+        fast: bool = False,
+    ) -> tuple[SchemaT, TokenUsage]:
+        if schema is PlanDraft:
+            return PlanDraft(hypotheses=["核查负面情感占比", "定位高赞续航痛点"]), TokenUsage(
+                total_tokens=50
+            )  # type: ignore[return-value]
+        if schema is ReportDraft:
+            # Intentionally include fabricated citation [C999] on round 1; round 2 cites real C1
+            has_c1 = "[C1]" in user_prompt
+            cites = ["S1", "M1", "C1"] if has_c1 else ["S1", "M1", "C999"]
+            claim = (
+                "负面反馈共 55 条 [M1]，高赞用户反馈开启降噪续航缩短 [C1]。"
+                if has_c1
+                else "负面反馈共 55 条 [M1] [C999]。"
+            )
+            draft = ReportDraft(
+                headline="高曝光下的续航口碑反差归因",
+                executive_summary="整体负面评论 55 条，核心集中在降噪续航表现 [S1] [M1]。",
+                key_takeaways=["负面占比达 55% [S1]"],
+                sections=[
+                    ReportSection(
+                        heading="续航缩水成首要槽点",
+                        claim=claim,
+                        supporting_points=["正面反馈 30 条聚焦地铁低频降噪 [M1]"],
+                        citation_ids=cites,
+                    )
+                ],
+                action_recommendations=["优化固件默认头部追踪功耗策略"],
+                limitations=["仅覆盖首发周期样本"],
+                chart_intents=[
+                    ChartIntent(
+                        chart_id="sentiment_bar",
+                        title="评论情感分布",
+                        chart_type="bar",
+                        source_evidence_id="M1",
+                        x_field="sentiment",
+                        y_fields=["cnt"],
+                    )
+                ],
+            )
+            return draft, TokenUsage(total_tokens=180)  # type: ignore[return-value]
+        if schema is CriticVerdict:
+            self.critic_turn += 1
+            if self.critic_turn == 1:
+                verdict = CriticVerdict(
+                    approved=False,
+                    critique_notes="缺少具体续航原话支撑",
+                    missing_queries=["search_feedbacks(query='续航')"],
+                )
+            else:
+                verdict = CriticVerdict(approved=True)
+            return verdict, TokenUsage(total_tokens=45)  # type: ignore[return-value]
+        if schema is FollowupAnswerDraft:
+            ans = FollowupAnswerDraft(
+                answer="主评点赞达 428 次 [C1]，楼中楼测试员指出关闭头部追踪可恢复续航 [R1]。",
+                citation_ids=["C1", "R1"],
+            )
+            return ans, TokenUsage(total_tokens=60)  # type: ignore[return-value]
+        return schema.model_validate({}), TokenUsage(total_tokens=10)
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]] | None:
+        return [[0.5] * 8 for _ in texts]
+
+
+async def test_langgraph_cyclic_critic_loop_verifier_and_crash_resume() -> None:
+    reader = InMemoryAnalyticsReader()
+    llm = ScriptedAgentLLM()
+    runner = AttributionGraphRunner(llm=llm, max_tool_steps=8, max_critic_rounds=2)
+
+    captured_checkpoints: list[tuple[str, dict[str, Any]]] = []
+
+    async def _on_step(node_name: str, ckpt: dict[str, Any]) -> None:
+        captured_checkpoints.append((node_name, ckpt))
+
+    status, report, scorecard, telemetry = await runner.run(
+        reader=reader,
+        user_goal="为什么播放量高但负面评论多？",
+        mode=AnalysisMode.AUTO,
+        on_step=_on_step,
+    )
+
+    visited_nodes = [name for name, _ in captured_checkpoints]
+    assert visited_nodes.count("critic") == 2
+    assert "verifier" in visited_nodes
+    assert status == TaskStatus.COMPLETED
+    assert "C999" not in report.evidence_map
+    assert {"S1", "M1", "C1"} <= set(report.evidence_map.keys())
+    assert len(report.charts) == 1
+    assert report.charts[0].option["series"][0]["data"] == [55.0, 30.0, 15.0]
+    assert telemetry.critic_rounds == 2
+    assert telemetry.stripped_citations >= 1
+    assert scorecard.numeric_consistency == 1.0
+
+    # Verify START conditional crash-resume directly from synthesizer checkpoint
+    synth_ckpt = next(
+        ckpt
+        for name, ckpt in captured_checkpoints
+        if name == "tools" and "C1" in ckpt["evidence_map"]
+    )
+    synth_ckpt = {**synth_ckpt, "resume_target": "synthesizer"}
+    resumed_nodes: list[str] = []
+
+    async def _on_resume_step(node_name: str, _: dict[str, Any]) -> None:
+        resumed_nodes.append(node_name)
+
+    _, resumed_report, _, _ = await runner.run(
+        reader=reader,
+        user_goal="为什么播放量高但负面评论多？",
+        mode=AnalysisMode.ATTRIBUTION,
+        checkpoint=synth_ckpt,
+        on_step=_on_resume_step,
+    )
+    assert resumed_nodes[0] == "synthesizer"
+    assert "planner" not in resumed_nodes
+    assert "C1" in resumed_report.evidence_map
+
+
+async def test_grounded_followup_reuses_catalog_without_id_collision() -> None:
+    reader = InMemoryAnalyticsReader()
+    llm = ScriptedAgentLLM()
+    runner = AttributionGraphRunner(llm=llm, max_tool_steps=8, max_critic_rounds=2)
+    _, report, _, _ = await runner.run(
+        reader=reader,
+        user_goal="分析耳机续航槽点",
+        mode=AnalysisMode.TOPIC_MINING,
+    )
+
+    class ThreadCallingFollowupLLM(ScriptedAgentLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.called = False
+
+        async def invoke_with_tools(
+            self, *, messages: Sequence[Any], tools: Sequence[Any]
+        ) -> tuple[Any, TokenUsage]:
+            if not self.called:
+                self.called = True
+                return (
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "f_1",
+                                "name": "get_feedback_thread",
+                                "args": {"feedback_key": "FB-1001"},
+                            }
+                        ],
+                    ),
+                    TokenUsage(total_tokens=40),
+                )
+            return AIMessage(content="Ready"), TokenUsage(total_tokens=20)
+
+    followup_runner = GroundedFollowupRunner(ThreadCallingFollowupLLM())
+    turn, updated_report, _ = await followup_runner.ask(
+        reader=reader,
+        report=report,
+        prior_turns=[],
+        question="FB-1001 这条高赞评论底下怎么回复的？",
+    )
+    assert "R1" in turn.new_evidence
+    assert "R1" in updated_report.evidence_map
+    assert "C1" in updated_report.evidence_map

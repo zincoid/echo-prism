@@ -1,0 +1,133 @@
+"""Deterministic citation backfill and regex numeric consistency verifier."""
+
+import re
+
+from app.domain.analysis import (
+    AnalysisMode,
+    AnalysisReport,
+    ChartIntent,
+    EvidenceItem,
+    ReportSection,
+)
+
+_INLINE_ID_RE = re.compile(r"\[([SMCR]\d+)\]")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{2,}(?:\.\d+)?)(?![A-Za-z0-9_])")
+
+
+def _collect_evidence_numbers(ev: EvidenceItem) -> list[float]:
+    nums: list[float] = []
+    if ev.like_count is not None:
+        nums.append(float(ev.like_count))
+    for row in ev.rows:
+        for val in row.values():
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                nums.append(float(val))
+    return nums
+
+
+def _matches_any(target: float, pool: list[float]) -> bool:
+    for ref in pool:
+        if abs(target - ref) < 1e-6:
+            return True
+        if ref != 0 and abs(target - ref) / abs(ref) <= 0.015:
+            return True
+        if ref != 0 and abs(target - ref * 100.0) <= 0.6:
+            return True
+    return False
+
+
+def verify_report_against_evidence(
+    *,
+    evidence_items: dict[str, EvidenceItem],
+    resolved_mode: AnalysisMode,
+    headline: str,
+    executive_summary: str,
+    key_takeaways: list[str],
+    sections: list[ReportSection],
+    action_recommendations: list[str],
+    limitations: list[str],
+    chart_intents: list[ChartIntent],
+) -> tuple[AnalysisReport, int, int]:
+    """Strip fabricated citation IDs, attach verbatim evidence map, and check numeric claims."""
+    stripped = 0
+    numeric_warns = 0
+    warnings: list[str] = []
+
+    def _clean_text(txt: str) -> tuple[str, list[str]]:
+        nonlocal stripped
+        found_valid: list[str] = []
+
+        def _repl(match: re.Match[str]) -> str:
+            nonlocal stripped
+            cid = match.group(1)
+            if cid in evidence_items:
+                found_valid.append(cid)
+                return f"[{cid}]"
+            stripped += 1
+            warnings.append(f"Stripped fabricated inline citation [{cid}]")
+            return ""
+
+        return _INLINE_ID_RE.sub(_repl, txt).strip(), found_valid
+
+    clean_summary, _ = _clean_text(executive_summary)
+    clean_takeaways = [_clean_text(t)[0] for t in key_takeaways]
+    all_pool = [n for ev in evidence_items.values() for n in _collect_evidence_numbers(ev)]
+
+    grounded_sections: list[ReportSection] = []
+    for sec in sections:
+        claim_clean, inline_claim_ids = _clean_text(sec.claim)
+        pts_clean: list[str] = []
+        inline_pt_ids: list[str] = []
+        for pt in sec.supporting_points:
+            cleaned_pt, pids = _clean_text(pt)
+            pts_clean.append(cleaned_pt)
+            inline_pt_ids.extend(pids)
+
+        merged_ids: list[str] = []
+        for candidate in [*sec.citation_ids, *inline_claim_ids, *inline_pt_ids]:
+            cid = candidate.strip("[] ")
+            if cid in evidence_items:
+                if cid not in merged_ids:
+                    merged_ids.append(cid)
+            elif cid:
+                stripped += 1
+                warnings.append(f"Stripped unverified section citation '{cid}'")
+
+        cited_nums = [
+            n for cid in merged_ids for n in _collect_evidence_numbers(evidence_items[cid])
+        ] or all_pool
+        if cited_nums:
+            for match in _NUMBER_RE.finditer(claim_clean):
+                val = float(match.group(1))
+                if 2018 <= val <= 2035:
+                    continue
+                if not _matches_any(val, cited_nums):
+                    numeric_warns += 1
+                    warnings.append(
+                        f"Numeric value '{match.group(1)}' in section '{sec.heading}' "
+                        "could not be matched to cited evidence tables"
+                    )
+
+        grounded_sections.append(
+            ReportSection(
+                heading=sec.heading,
+                claim=claim_clean,
+                supporting_points=pts_clean,
+                citation_ids=merged_ids,
+            )
+        )
+
+    valid_intents = [ci for ci in chart_intents if ci.source_evidence_id in evidence_items]
+    report = AnalysisReport(
+        resolved_mode=resolved_mode,
+        headline=headline,
+        executive_summary=clean_summary,
+        key_takeaways=clean_takeaways,
+        sections=grounded_sections,
+        action_recommendations=action_recommendations,
+        limitations=limitations,
+        chart_intents=valid_intents,
+        evidence_map=dict(evidence_items),
+        verification_warnings=warnings,
+    )
+    return report, stripped, numeric_warns
