@@ -103,9 +103,8 @@ class AnalysisService:
                 if hit is not None:
                     return hit, hit.status in DONE_STATUSES
             await self._rate_limiter.check_or_raise(scope="analysis_submit", user_id=user_id)
-            tid = str(uuid.uuid4())
             task = await self._tasks.create_task(
-                task_id=tid,
+                task_id=str(uuid.uuid4()),
                 dataset_id=dataset_id,
                 user_id=user_id,
                 user_goal=goal_clean,
@@ -126,6 +125,10 @@ class AnalysisService:
     ) -> list[AnalysisTaskRecord]:
         return await self._tasks.list_by_dataset(dataset_id, user_id=user_id)
 
+    async def delete_task(self, task_id: str, *, user_id: int) -> None:
+        if not await self._tasks.delete_task(task_id, user_id=user_id):
+            raise ResourceNotFoundError(f"Analysis task '{task_id}' not found")
+
     async def execute_task(self, task_id: str, *, final_attempt: bool = True) -> AnalysisTaskRecord:
         """Worker entrypoint executing LangGraph nodes with per-node checkpointing."""
         bind_trace_context(task_id=task_id)
@@ -135,16 +138,15 @@ class AnalysisService:
         if task.status in DONE_STATUSES:
             return task
         dataset = await self._require_ready_dataset(task.dataset_id)
-        checkpoint = await self._tasks.get_checkpoint(task_id)
         await self._emit(task_id, TaskStatus.RUNNING, "starting", "Starting LangGraph workflow")
 
-        async def _on_step(node_name: str, ckpt: dict[str, Any]) -> None:
-            await self._tasks.save_checkpoint(task_id, stage=node_name, checkpoint=ckpt)
+        async def _on_step(node: str, ckpt: dict[str, Any]) -> None:
+            await self._tasks.save_checkpoint(task_id, stage=node, checkpoint=ckpt)
             await self._emit(
                 task_id,
                 TaskStatus.RUNNING,
-                node_name,
-                f"Finished {node_name}",
+                node,
+                f"Finished {node}",
                 tool_steps=ckpt.get("tool_steps", 0),
                 critic_round=ckpt.get("critic_round", 0),
                 evidence_count=len(ckpt.get("evidence_map") or {}),
@@ -156,7 +158,7 @@ class AnalysisService:
                 user_goal=task.user_goal,
                 mode=task.mode,
                 item_count=max(1, dataset.stats.item_count),
-                checkpoint=checkpoint,
+                checkpoint=await self._tasks.get_checkpoint(task_id),
                 on_step=_on_step,
             )
             done = await self._tasks.complete_task(

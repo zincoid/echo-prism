@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.analysis import (
@@ -220,5 +220,14 @@ class TaskRepository:
                     updated_at=utc_now(),
                 )
             )
+            await session.commit()
+            return bool(res.rowcount)
+
+    async def delete_task(self, task_id: str, *, user_id: int) -> bool:
+        async with self._session_factory() as session:
+            stmt = delete(AnalysisTaskModel).where(
+                AnalysisTaskModel.id == task_id, AnalysisTaskModel.user_id == user_id
+            )
+            res = await session.execute(stmt)
             await session.commit()
             return bool(res.rowcount)

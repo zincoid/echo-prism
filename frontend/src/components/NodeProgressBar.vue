@@ -1,6 +1,14 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { CheckCircle2, CircleDot, Loader2 } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Loader2,
+  XCircle,
+} from "lucide-vue-next";
 import type { AnalysisTaskRecord, TaskProgressEvent } from "../types/domain";
 
 const props = defineProps<{
@@ -9,12 +17,12 @@ const props = defineProps<{
 }>();
 
 const GRAPH_NODES = [
-  { key: "planner", label: "Planner 假设拆解" },
-  { key: "investigator", label: "Investigator 调查决策" },
-  { key: "tools", label: "Tools 沙箱/混合检索" },
-  { key: "synthesizer", label: "Synthesizer 结论合成" },
-  { key: "verifier", label: "Verifier 硬回填校验" },
-  { key: "critic", label: "Critic 质检把关" },
+  { key: "planner", label: "问题拆解" },
+  { key: "investigator", label: "调查规划" },
+  { key: "tools", label: "取数检索" },
+  { key: "synthesizer", label: "结论合成" },
+  { key: "verifier", label: "证据校验" },
+  { key: "critic", label: "质量复核" },
 ];
 
 const isTerminalDone = computed(
@@ -23,8 +31,24 @@ const isTerminalDone = computed(
     props.task.status === "completed_with_warnings"
 );
 
+const isRunning = computed(
+  () => props.task.status === "queued" || props.task.status === "running"
+);
+
+// Running tasks stay expanded; completed tasks collapse to a clean single line by default.
+const isExpanded = ref(isRunning.value);
+
+watch(
+  () => [props.task.id, props.task.status] as const,
+  () => {
+    isExpanded.value = isRunning.value;
+  }
+);
+
 const visitedSet = computed(() => {
-  const s = new Set<string>(Object.keys(props.task.telemetry.node_durations_ms || {}));
+  const s = new Set<string>(
+    Object.keys(props.task.telemetry.node_durations_ms || {})
+  );
   for (const evt of props.events) {
     s.add(evt.stage);
   }
@@ -38,77 +62,125 @@ const latestDetail = computed(() => {
   const last = props.events[props.events.length - 1];
   return last?.detail ?? null;
 });
+
+const totalDurationLabel = computed(() => {
+  const durations = Object.values(props.task.telemetry.node_durations_ms || {});
+  const totalMs = durations.reduce((sum, ms) => sum + (Number(ms) || 0), 0);
+  if (totalMs <= 0) return null;
+  return totalMs >= 1000
+    ? `${(totalMs / 1000).toFixed(1)}s`
+    : `${totalMs}ms`;
+});
+
+const evidenceCount = computed(
+  () =>
+    latestDetail.value?.evidence_count ??
+    Object.keys(props.task.report?.evidence_map ?? {}).length
+);
+
+const toolSteps = computed(
+  () => latestDetail.value?.tool_steps ?? props.task.telemetry.tool_steps
+);
+
+const currentStageLabel = computed(() => {
+  const found = GRAPH_NODES.find((n) => n.key === props.task.current_stage);
+  return found?.label ?? props.task.current_stage;
+});
 </script>
 
 <template>
-  <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <div class="flex items-center gap-2">
-        <span class="text-xs font-semibold text-slate-200">
-          LangGraph 循环状态图执行轨迹
-        </span>
-        <span
-          class="px-2 py-0.5 rounded-full text-[11px] font-mono border"
-          :class="
-            isTerminalDone
-              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-              : task.status === 'failed'
-                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-          "
-        >
-          {{ task.status }}
-        </span>
-      </div>
-
-      <div class="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
-        <span>
-          工具步数:
-          {{ latestDetail?.tool_steps ?? task.telemetry.tool_steps }}
-        </span>
-        <span>
-          质检轮次:
-          {{ latestDetail?.critic_round ?? task.telemetry.critic_rounds }}
-        </span>
-        <span>
-          已登记证据:
-          {{
-            latestDetail?.evidence_count ??
-            Object.keys(task.report?.evidence_map ?? {}).length
-          }}
-        </span>
-      </div>
-    </div>
-
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-      <div
-        v-for="node in GRAPH_NODES"
-        :key="node.key"
-        class="rounded-lg border px-2.5 py-2 flex items-center gap-2 text-xs transition"
-        :class="
-          task.current_stage === node.key && !isTerminalDone
-            ? 'border-sky-400 bg-sky-500/15 text-sky-200'
-            : visitedSet.has(node.key)
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-              : 'border-slate-800 bg-slate-950/60 text-slate-500'
-        "
-      >
+  <div
+    class="rounded-2xl bg-white border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
+  >
+    <!-- Compact Summary Row -->
+    <div
+      class="px-5 py-3 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 transition"
+      @click="isExpanded = !isExpanded"
+    >
+      <div class="flex items-center gap-2.5 min-w-0">
         <Loader2
-          v-if="task.current_stage === node.key && !isTerminalDone"
-          class="w-3.5 h-3.5 shrink-0 animate-spin text-sky-400"
+          v-if="isRunning"
+          class="w-4 h-4 text-indigo-600 animate-spin shrink-0"
+        />
+        <AlertTriangle
+          v-else-if="task.status === 'completed_with_warnings'"
+          class="w-4 h-4 text-amber-500 shrink-0"
         />
         <CheckCircle2
-          v-else-if="visitedSet.has(node.key)"
-          class="w-3.5 h-3.5 shrink-0 text-emerald-400"
+          v-else-if="task.status === 'completed'"
+          class="w-4 h-4 text-emerald-600 shrink-0"
         />
-        <CircleDot v-else class="w-3.5 h-3.5 shrink-0 text-slate-600" />
-        <div class="truncate">
-          <div class="font-medium truncate">{{ node.label }}</div>
-          <div
-            v-if="task.telemetry.node_durations_ms?.[node.key] !== undefined"
-            class="text-[10px] font-mono opacity-75"
-          >
-            {{ task.telemetry.node_durations_ms[node.key] }}ms
+        <XCircle v-else class="w-4 h-4 text-rose-500 shrink-0" />
+
+        <span class="text-xs font-medium text-slate-800">
+          <template v-if="isRunning">
+            正在分析：{{ currentStageLabel }}
+          </template>
+          <template v-else-if="task.status === 'completed'">
+            归因分析已完成
+          </template>
+          <template v-else-if="task.status === 'completed_with_warnings'">
+            归因完成（含校验提示）
+          </template>
+          <template v-else>任务执行中断</template>
+        </span>
+
+        <span class="hidden sm:inline text-xs text-slate-400 tabular-nums">
+          · {{ toolSteps }} 次工具检索 · {{ evidenceCount }} 项溯源证据
+          <template v-if="totalDurationLabel">
+            · 耗时 {{ totalDurationLabel }}
+          </template>
+        </span>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 transition cursor-pointer shrink-0"
+      >
+        <span>{{ isExpanded ? "收起轨迹" : "执行轨迹" }}</span>
+        <ChevronUp v-if="isExpanded" class="w-3.5 h-3.5" />
+        <ChevronDown v-else class="w-3.5 h-3.5" />
+      </button>
+    </div>
+
+    <!-- Expandable Horizontal Stepper -->
+    <div
+      v-if="isExpanded"
+      class="px-5 pb-4 pt-3 border-t border-slate-100 bg-slate-50/50"
+    >
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div
+          v-for="(node, idx) in GRAPH_NODES"
+          :key="node.key"
+          class="rounded-xl px-3 py-2.5 border bg-white flex items-center gap-2 transition"
+          :class="
+            task.current_stage === node.key && isRunning
+              ? 'border-indigo-300 ring-2 ring-indigo-500/10'
+              : visitedSet.has(node.key)
+                ? 'border-slate-200/90'
+                : 'border-slate-200/50 opacity-55'
+          "
+        >
+          <Loader2
+            v-if="task.current_stage === node.key && isRunning"
+            class="w-3.5 h-3.5 shrink-0 animate-spin text-indigo-600"
+          />
+          <CheckCircle2
+            v-else-if="visitedSet.has(node.key)"
+            class="w-3.5 h-3.5 shrink-0 text-emerald-600"
+          />
+          <Circle v-else class="w-3.5 h-3.5 shrink-0 text-slate-300" />
+
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-slate-800 truncate">
+              {{ idx + 1 }}. {{ node.label }}
+            </div>
+            <div
+              v-if="task.telemetry.node_durations_ms?.[node.key] !== undefined"
+              class="text-[11px] text-slate-400 tabular-nums mt-0.5"
+            >
+              {{ task.telemetry.node_durations_ms[node.key] }} ms
+            </div>
           </div>
         </div>
       </div>

@@ -30,6 +30,11 @@ export const useWorkbenchStore = defineStore("workbench", () => {
 
   const activeEvidenceId = ref<string | null>("M1");
   const evidenceFilter = ref<"ALL" | "S" | "M" | "C" | "R">("ALL");
+  const isEvidenceDrawerOpen = ref<boolean>(false);
+  const isImportModalOpen = ref<boolean>(false);
+  const isSidebarOpen = ref<boolean>(
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+  );
 
   const failedTasks = ref<FailedTaskRecord[]>([]);
   const isDlqOpen = ref<boolean>(false);
@@ -41,6 +46,10 @@ export const useWorkbenchStore = defineStore("workbench", () => {
 
   const selectedDataset = computed<DatasetSummary | null>(
     () => datasets.value.find((d) => d.id === selectedDatasetId.value) ?? null
+  );
+
+  const evidenceCount = computed<number>(
+    () => Object.keys(currentTask.value?.report?.evidence_map ?? {}).length
   );
 
   const evidenceList = computed<EvidenceItem[]>(() => {
@@ -56,6 +65,23 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     errorMessage.value = null;
   }
 
+  function openEvidenceDrawer(): void {
+    isEvidenceDrawerOpen.value = true;
+    syncDefaultEvidence(currentTask.value);
+  }
+
+  function closeEvidenceDrawer(): void {
+    isEvidenceDrawerOpen.value = false;
+  }
+
+  function toggleEvidenceDrawer(): void {
+    if (isEvidenceDrawerOpen.value) {
+      closeEvidenceDrawer();
+    } else {
+      openEvidenceDrawer();
+    }
+  }
+
   function enterDemoMode(): void {
     cleanupStreams();
     isDemoMode.value = true;
@@ -66,6 +92,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     currentTask.value = tasks.value[0];
     failedTasks.value = structuredClone(DEMO_FAILED_TASKS);
     activeEvidenceId.value = "M1";
+    isEvidenceDrawerOpen.value = false;
+    isImportModalOpen.value = false;
     errorMessage.value = null;
   }
 
@@ -77,6 +105,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     selectedDatasetId.value = null;
     tasks.value = [];
     currentTask.value = null;
+    isEvidenceDrawerOpen.value = false;
   }
 
   async function bootstrap(): Promise<void> {
@@ -123,6 +152,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     datasets.value = [];
     tasks.value = [];
     currentTask.value = null;
+    isEvidenceDrawerOpen.value = false;
   }
 
   async function refreshDatasets(): Promise<void> {
@@ -168,6 +198,9 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     liveProgress.value = [];
     currentTask.value = task;
     syncDefaultEvidence(task);
+    if (!task?.report) {
+      isEvidenceDrawerOpen.value = false;
+    }
     if (
       !isDemoMode.value &&
       task &&
@@ -206,6 +239,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       };
       datasets.value.unshift(demoDs);
       selectedDatasetId.value = demoDs.id;
+      isImportModalOpen.value = false;
       return;
     }
     isBusy.value = true;
@@ -218,6 +252,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       });
       await refreshDatasets();
       await selectDataset(dataset.id);
+      isImportModalOpen.value = false;
     } catch (err) {
       errorMessage.value = (err as Error).message;
     } finally {
@@ -240,6 +275,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       };
       datasets.value.unshift(demoDs);
       selectedDatasetId.value = demoDs.id;
+      isImportModalOpen.value = false;
       return;
     }
     isBusy.value = true;
@@ -251,6 +287,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       });
       await refreshDatasets();
       await selectDataset(dataset.id);
+      isImportModalOpen.value = false;
     } catch (err) {
       errorMessage.value = (err as Error).message;
     } finally {
@@ -276,6 +313,22 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       await refreshDatasets();
     } catch (err) {
       errorMessage.value = (err as Error).message;
+    }
+  }
+
+  async function removeTask(taskId: string): Promise<void> {
+    clearError();
+    if (!isDemoMode.value) {
+      try {
+        await apiClient.deleteTask(taskId);
+      } catch (err) {
+        errorMessage.value = (err as Error).message;
+        return;
+      }
+    }
+    tasks.value = tasks.value.filter((t) => t.id !== taskId);
+    if (currentTask.value?.id === taskId) {
+      selectTask(tasks.value[0] ?? null);
     }
   }
 
@@ -362,10 +415,11 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     if (!clean) return;
     evidenceFilter.value = "ALL";
     activeEvidenceId.value = clean;
+    isEvidenceDrawerOpen.value = true;
     window.setTimeout(() => {
       const el = document.getElementById(`evidence-card-${clean}`);
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 40);
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 80);
   }
 
   async function submitRating(rating: -1 | 1): Promise<void> {
@@ -459,12 +513,19 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     liveProgress,
     activeEvidenceId,
     evidenceFilter,
+    evidenceCount,
     evidenceList,
+    isEvidenceDrawerOpen,
+    isImportModalOpen,
+    isSidebarOpen,
     failedTasks,
     isDlqOpen,
     errorMessage,
     isBusy,
     clearError,
+    openEvidenceDrawer,
+    closeEvidenceDrawer,
+    toggleEvidenceDrawer,
     enterDemoMode,
     exitDemoMode,
     bootstrap,
@@ -476,6 +537,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     importBilibiliLink,
     uploadCsvBundle,
     removeDataset,
+    removeTask,
     startAnalysis,
     upsertTask,
     focusEvidence,

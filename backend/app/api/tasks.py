@@ -69,6 +69,15 @@ async def get_task(
     return await container.analysis_service.get_task(task_id, user_id=user.id)
 
 
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_task(
+    task_id: str,
+    user: UserAccount = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> None:
+    await container.analysis_service.delete_task(task_id, user_id=user.id)
+
+
 @router.get("/tasks/{task_id}/events")
 async def stream_task_events(
     task_id: str,

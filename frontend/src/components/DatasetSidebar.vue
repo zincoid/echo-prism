@@ -1,283 +1,245 @@
 <script setup lang="ts">
-import { ref } from "vue";
 import {
-  Database,
   FileSpreadsheet,
+  FileText,
   Link2,
   Loader2,
-  SlidersHorizontal,
+  Plus,
   Trash2,
 } from "lucide-vue-next";
 import { useWorkbenchStore } from "../stores/workbench";
 
 const store = useWorkbenchStore();
-const importTab = ref<"link" | "csv">("csv");
 
-const linkUri = ref("");
-const linkName = ref("");
-const maxComments = ref(400);
-
-const uploadName = ref("");
-const selectedFile = ref<File | null>(null);
-const fileInputRef = ref<HTMLInputElement | null>(null);
-const showMapping = ref(false);
-const mapRawText = ref("");
-const mapItemKey = ref("");
-const mapLikeCount = ref("");
-
-function onFileChange(e: Event): void {
-  const input = e.target as HTMLInputElement;
-  selectedFile.value = input.files?.[0] ?? null;
+function sourceLabel(sourceType: string): string {
+  if (sourceType === "bilibili") return "B 站公开视频";
+  if (sourceType === "csv_package") return "CSV 数据包";
+  return sourceType;
 }
 
-async function submitLink(): Promise<void> {
-  if (!linkUri.value.trim()) return;
-  await store.importBilibiliLink(
-    linkUri.value.trim(),
-    linkName.value.trim(),
-    maxComments.value
-  );
-  linkUri.value = "";
-  linkName.value = "";
+function statusDotClass(status: string): string {
+  if (status === "ready" || status === "completed") return "bg-emerald-500";
+  if (status === "completed_with_warnings") return "bg-amber-500";
+  if (status === "failed") return "bg-rose-500";
+  return "bg-indigo-500";
 }
 
-async function submitUpload(): Promise<void> {
-  if (!selectedFile.value) return;
-  const mapping: Record<string, string> = {};
-  if (mapRawText.value.trim()) mapping.raw_text = mapRawText.value.trim();
-  if (mapItemKey.value.trim()) mapping.item_key = mapItemKey.value.trim();
-  if (mapLikeCount.value.trim()) mapping.like_count = mapLikeCount.value.trim();
-  await store.uploadCsvBundle(
-    selectedFile.value,
-    uploadName.value.trim(),
-    mapping
-  );
-  selectedFile.value = null;
-  uploadName.value = "";
-  if (fileInputRef.value) {
-    fileInputRef.value.value = "";
-  }
+function statusText(status: string): string {
+  if (status === "pending") return "排队中";
+  if (status === "processing") return "解析中";
+  if (status === "failed") return "失败";
+  return "就绪";
 }
 
-function statusBadgeClass(status: string): string {
-  if (status === "ready")
-    return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
-  if (status === "failed")
-    return "bg-rose-500/15 text-rose-300 border-rose-500/30";
-  return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+function taskStatusText(status: string): string {
+  if (status === "queued") return "排队中";
+  if (status === "running") return "分析中";
+  if (status === "failed") return "执行失败";
+  if (status === "completed_with_warnings") return "完成（有提醒）";
+  if (status === "budget_exhausted") return "已达步数上限";
+  return "已完成";
 }
 </script>
 
 <template>
+  <div
+    v-if="store.isSidebarOpen"
+    class="fixed inset-x-0 top-14 bottom-0 z-20 bg-slate-900/20 lg:hidden"
+    @click="store.isSidebarOpen = false"
+  ></div>
+
   <aside
-    class="w-80 shrink-0 border-r border-slate-800 bg-slate-900/60 flex flex-col h-full overflow-hidden"
+    v-if="store.isSidebarOpen"
+    class="fixed lg:static top-14 bottom-0 left-0 z-20 w-64 shrink-0 border-r border-slate-200/80 bg-white flex flex-col h-[calc(100vh-3.5rem)] lg:h-full shadow-xl lg:shadow-none overflow-hidden"
   >
-    <div class="p-4 border-b border-slate-800">
-      <div class="flex items-center justify-between mb-3">
-        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          接入数据源
-        </span>
-        <div class="flex rounded-md bg-slate-950 p-0.5 border border-slate-800">
-          <button
-            type="button"
-            class="px-2.5 py-1 text-xs rounded flex items-center gap-1 transition cursor-pointer"
-            :class="
-              importTab === 'csv'
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="importTab = 'csv'"
-          >
-            <FileSpreadsheet class="w-3.5 h-3.5" />
-            CSV/ZIP
-          </button>
-          <button
-            type="button"
-            class="px-2.5 py-1 text-xs rounded flex items-center gap-1 transition cursor-pointer"
-            :class="
-              importTab === 'link'
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="importTab = 'link'"
-          >
-            <Link2 class="w-3.5 h-3.5" />
-            B站链接
-          </button>
-        </div>
-      </div>
-
-      <form
-        v-if="importTab === 'csv'"
-        class="space-y-2.5"
-        @submit.prevent="submitUpload"
+    <!-- Primary Action -->
+    <div class="p-3 border-b border-slate-100">
+      <button
+        type="button"
+        class="h-10 w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-3 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+        @click="store.isImportModalOpen = true"
       >
-        <input
-          v-model="uploadName"
-          type="text"
-          placeholder="数据集名称（可选）"
-          class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-        />
-        <input
-          ref="fileInputRef"
-          type="file"
-          accept=".csv,.zip"
-          class="block w-full text-xs text-slate-400 file:mr-2 file:rounded-md file:border-0 file:bg-slate-800 file:px-2.5 file:py-1.5 file:text-xs file:text-slate-200 hover:file:bg-slate-700"
-          @change="onFileChange"
-        />
-        <button
-          type="button"
-          class="flex items-center gap-1 text-[11px] text-slate-400 hover:text-sky-300 cursor-pointer"
-          @click="showMapping = !showMapping"
-        >
-          <SlidersHorizontal class="w-3 h-3" />
-          {{ showMapping ? "收起手动列名映射" : "自定义列名映射（默认自动识别）" }}
-        </button>
-        <div
-          v-if="showMapping"
-          class="grid grid-cols-1 gap-1.5 p-2 rounded-lg bg-slate-950/80 border border-slate-800"
-        >
-          <input
-            v-model="mapRawText"
-            type="text"
-            placeholder="评论正文列名 -> raw_text"
-            class="rounded bg-slate-900 border border-slate-800 px-2 py-1 text-[11px] text-white"
-          />
-          <input
-            v-model="mapItemKey"
-            type="text"
-            placeholder="内容ID列名 -> item_key"
-            class="rounded bg-slate-900 border border-slate-800 px-2 py-1 text-[11px] text-white"
-          />
-          <input
-            v-model="mapLikeCount"
-            type="text"
-            placeholder="点赞数列名 -> like_count"
-            class="rounded bg-slate-900 border border-slate-800 px-2 py-1 text-[11px] text-white"
-          />
-        </div>
-        <button
-          type="submit"
-          :disabled="!selectedFile || store.isBusy"
-          class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold py-1.5 text-xs transition cursor-pointer"
-        >
-          上传并启动批处理管道
-        </button>
-      </form>
-
-      <form v-else class="space-y-2.5" @submit.prevent="submitLink">
-        <input
-          v-model="linkUri"
-          type="text"
-          required
-          placeholder="BV号 / bilibili.com 链接 / b23.tv 短链"
-          class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-        />
-        <div class="grid grid-cols-3 gap-2">
-          <input
-            v-model="linkName"
-            type="text"
-            placeholder="备注名（可选）"
-            class="col-span-2 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-          />
-          <input
-            v-model.number="maxComments"
-            type="number"
-            min="20"
-            max="2000"
-            title="最大采集评论数"
-            class="rounded-lg bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-white"
-          />
-        </div>
-        <button
-          type="submit"
-          :disabled="!linkUri.trim() || store.isBusy"
-          class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-semibold py-1.5 text-xs transition cursor-pointer"
-        >
-          采集公开指标与楼中楼评论
-        </button>
-      </form>
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>导入数据源</span>
+      </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-3 space-y-2">
-      <div class="flex items-center justify-between px-1 mb-1">
-        <span class="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
-          <Database class="w-3.5 h-3.5 text-sky-400" />
-          数据集列表 ({{ store.datasets.length }})
-        </span>
-      </div>
-
-      <div
-        v-if="store.datasets.length === 0"
-        class="text-xs text-slate-500 text-center py-10 px-4"
-      >
-        暂无数据集，请上传 CSV/ZIP（可使用仓库 examples/ 示例表）或粘贴 B 站链接。
-      </div>
-
-      <div
-        v-for="ds in store.datasets"
-        :key="ds.id"
-        class="group rounded-xl border p-3 transition cursor-pointer"
-        :class="
-          store.selectedDatasetId === ds.id
-            ? 'border-sky-500/60 bg-sky-500/10'
-            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-        "
-        @click="store.selectDataset(ds.id)"
-      >
-        <div class="flex items-start justify-between gap-2">
-          <h3 class="text-xs font-semibold text-slate-100 line-clamp-2">
-            {{ ds.name }}
-          </h3>
-          <span
-            class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border font-medium"
-            :class="statusBadgeClass(ds.status)"
-          >
-            <Loader2
-              v-if="ds.status === 'pending' || ds.status === 'processing'"
-              class="w-2.5 h-2.5 animate-spin"
-            />
-            {{ ds.status }}
+    <!-- Scrollable Navigation Area (Unified px-3 horizontal grid) -->
+    <div class="flex-1 overflow-y-auto px-3 py-3.5 space-y-6">
+      <!-- Datasets Section -->
+      <section>
+        <div class="flex items-center justify-between px-3 mb-2">
+          <span class="text-[11px] font-semibold text-slate-400 tracking-wide">
+            数据集
           </span>
-        </div>
-
-        <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400">
-          <span>源: {{ ds.source_type }}</span>
-          <span>内容: {{ ds.stats.item_count }}</span>
-          <span>有效评论: {{ ds.stats.unique_feedback_count }}</span>
-          <span v-if="ds.stats.spam_fold_ratio > 0" class="text-amber-300/90">
-            折叠: {{ (ds.stats.spam_fold_ratio * 100).toFixed(1) }}%
+          <span class="text-[11px] text-slate-400 tabular-nums">
+            {{ store.datasets.length }}
           </span>
         </div>
 
         <div
-          v-if="ds.metric_definitions.length > 0"
-          class="mt-2 flex flex-wrap gap-1"
+          v-if="store.datasets.length === 0"
+          class="rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400 leading-relaxed"
         >
-          <span
-            v-for="m in ds.metric_definitions"
-            :key="m.key"
-            class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-400"
-          >
-            ext:{{ m.key }}
-          </span>
+          暂无数据，点击上方按钮上传 CSV/ZIP 或粘贴 B 站链接。
         </div>
 
-        <p v-if="ds.error_message" class="mt-1.5 text-[11px] text-rose-400 line-clamp-2">
-          {{ ds.error_message }}
-        </p>
+        <div v-else class="space-y-1">
+          <div
+            v-for="ds in store.datasets"
+            :key="ds.id"
+            class="group relative rounded-xl px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer"
+            :class="
+              store.selectedDatasetId === ds.id
+                ? 'bg-indigo-50/90 text-indigo-950'
+                : 'text-slate-700 hover:bg-slate-100/70'
+            "
+            @click="store.selectDataset(ds.id)"
+          >
+            <div
+              class="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center"
+              :class="
+                store.selectedDatasetId === ds.id
+                  ? 'text-indigo-600'
+                  : 'text-slate-400'
+              "
+            >
+              <Link2 v-if="ds.source_type === 'bilibili'" class="w-4 h-4" />
+              <FileSpreadsheet v-else class="w-4 h-4" />
+            </div>
 
-        <div class="mt-2 flex justify-end opacity-0 group-hover:opacity-100 transition">
+            <div class="min-w-0 flex-1">
+              <h3
+                class="pr-6 text-[13px] font-medium leading-snug line-clamp-2"
+                :class="
+                  store.selectedDatasetId === ds.id
+                    ? 'text-indigo-950'
+                    : 'text-slate-800'
+                "
+              >
+                {{ ds.name }}
+              </h3>
+
+              <div
+                class="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums"
+              >
+                <span class="truncate">
+                  {{ ds.stats.item_count }} 篇 ·
+                  {{ ds.stats.unique_feedback_count }} 评论
+                </span>
+
+                <span
+                  v-if="ds.status === 'pending' || ds.status === 'processing'"
+                  class="inline-flex items-center gap-1 text-indigo-600 shrink-0"
+                >
+                  <Loader2 class="w-3 h-3 animate-spin" />
+                  <span>{{ statusText(ds.status) }}</span>
+                </span>
+                <span
+                  v-else-if="ds.status === 'failed'"
+                  class="inline-flex items-center gap-1.5 text-rose-600 shrink-0"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                  <span>失败</span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0"
+                  :title="sourceLabel(ds.source_type)"
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :class="statusDotClass(ds.status)"
+                  ></span>
+                  <span>就绪</span>
+                </span>
+              </div>
+
+              <p
+                v-if="ds.error_message"
+                class="mt-1 text-[11px] text-rose-600 line-clamp-2"
+              >
+                {{ ds.error_message }}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              aria-label="删除数据集"
+              class="absolute right-2 top-2 w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-white/90 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+              title="删除数据集"
+              @click.stop="store.removeDataset(ds.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Analysis History Section (Exact Same Alignment Grid as Datasets) -->
+      <section v-if="store.selectedDataset && store.tasks.length > 0">
+        <div class="flex items-center justify-between px-3 mb-2">
+          <span class="text-[11px] font-semibold text-slate-400 tracking-wide">
+            分析记录
+          </span>
           <button
             type="button"
-            class="text-[11px] text-slate-500 hover:text-rose-400 flex items-center gap-1 cursor-pointer"
-            @click.stop="store.removeDataset(ds.id)"
+            class="text-[11px] font-medium text-indigo-600 hover:text-indigo-700 cursor-pointer"
+            @click="store.selectTask(null)"
           >
-            <Trash2 class="w-3 h-3" />
-            删除
+            + 新提问
           </button>
         </div>
-      </div>
+
+        <div class="space-y-1">
+          <div
+            v-for="task in store.tasks"
+            :key="task.id"
+            class="group relative rounded-xl px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer"
+            :class="
+              store.currentTask?.id === task.id
+                ? 'bg-slate-100 text-slate-900 font-medium'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            "
+            @click="store.selectTask(task)"
+          >
+            <div
+              class="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center text-slate-400"
+            >
+              <FileText class="w-4 h-4" />
+            </div>
+
+            <div class="min-w-0 flex-1">
+              <div class="pr-6 text-[13px] leading-snug line-clamp-2">
+                {{ task.report?.headline || task.user_goal }}
+              </div>
+              <div class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span
+                  class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="statusDotClass(task.status)"
+                ></span>
+                <span class="truncate">
+                  {{
+                    task.report?.headline
+                      ? task.user_goal
+                      : taskStatusText(task.status)
+                  }}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              aria-label="删除分析记录"
+              class="absolute right-2 top-2 w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-white/90 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+              title="删除分析记录"
+              @click.stop="store.removeTask(task.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
     </div>
   </aside>
 </template>

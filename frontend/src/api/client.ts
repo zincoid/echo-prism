@@ -162,6 +162,12 @@ export const apiClient = {
     return apiFetch<AnalysisTaskRecord>(`/api/v1/tasks/${taskId}`);
   },
 
+  async deleteTask(taskId: string): Promise<void> {
+    return apiFetch<void>(`/api/v1/tasks/${taskId}`, {
+      method: "DELETE",
+    });
+  },
+
   subscribeTaskEvents(
     taskId: string,
     handlers: {

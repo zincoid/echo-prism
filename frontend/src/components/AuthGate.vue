@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { Layers, Sparkles } from "lucide-vue-next";
+import { Layers, Loader2, Sparkles } from "lucide-vue-next";
 import { useWorkbenchStore } from "../stores/workbench";
 
 const store = useWorkbenchStore();
@@ -15,32 +15,41 @@ async function handleSubmit(): Promise<void> {
 </script>
 
 <template>
-  <div class="min-h-screen flex items-center justify-center px-4 bg-slate-950">
+  <div
+    class="min-h-screen flex items-center justify-center px-4 py-12 bg-[#F8FAFC] relative overflow-hidden"
+  >
+    <!-- Subtle Soft Ambient Glow -->
     <div
-      class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl"
+      class="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 w-[640px] h-[320px] rounded-full bg-indigo-100/70 blur-3xl"
+    ></div>
+
+    <div
+      class="relative w-full max-w-[420px] rounded-2xl bg-white border border-slate-200/80 p-8 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.08)]"
     >
-      <div class="flex items-center gap-3 mb-6">
+      <div class="flex items-center gap-3 mb-7">
         <div
-          class="h-10 w-10 rounded-xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400"
+          class="h-10 w-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs"
         >
           <Layers class="w-5 h-5" />
         </div>
         <div>
-          <h1 class="text-xl font-bold tracking-tight text-white">EchoPrism</h1>
-          <p class="text-xs text-slate-400">
+          <h1 class="text-xl font-bold tracking-tight text-slate-900">
+            EchoPrism
+          </h1>
+          <p class="text-xs text-slate-500 mt-0.5">
             多源内容数据与互动评论归因工作台
           </p>
         </div>
       </div>
 
-      <div class="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-950 mb-5">
+      <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 mb-6">
         <button
           type="button"
-          class="py-1.5 text-xs font-medium rounded-md transition cursor-pointer"
+          class="h-8 text-xs font-medium rounded-lg inline-flex items-center justify-center transition cursor-pointer"
           :class="
             mode === 'login'
-              ? 'bg-slate-800 text-white'
-              : 'text-slate-400 hover:text-slate-200'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-500 hover:text-slate-800'
           "
           @click="mode = 'login'"
         >
@@ -48,11 +57,11 @@ async function handleSubmit(): Promise<void> {
         </button>
         <button
           type="button"
-          class="py-1.5 text-xs font-medium rounded-md transition cursor-pointer"
+          class="h-8 text-xs font-medium rounded-lg inline-flex items-center justify-center transition cursor-pointer"
           :class="
             mode === 'register'
-              ? 'bg-slate-800 text-white'
-              : 'text-slate-400 hover:text-slate-200'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-500 hover:text-slate-800'
           "
           @click="mode = 'register'"
         >
@@ -62,31 +71,36 @@ async function handleSubmit(): Promise<void> {
 
       <form class="space-y-4" @submit.prevent="handleSubmit">
         <div>
-          <label class="block text-xs text-slate-400 mb-1">用户名</label>
+          <label class="block text-xs font-medium text-slate-700 mb-1.5">
+            用户名
+          </label>
           <input
             v-model="username"
             type="text"
             required
             minlength="3"
             placeholder="3-32 位字母、数字或下划线"
-            class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+            class="h-10 w-full rounded-xl bg-white border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none transition"
           />
         </div>
+
         <div>
-          <label class="block text-xs text-slate-400 mb-1">密码</label>
+          <label class="block text-xs font-medium text-slate-700 mb-1.5">
+            密码
+          </label>
           <input
             v-model="password"
             type="password"
             required
             minlength="8"
             placeholder="至少 8 位字符"
-            class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+            class="h-10 w-full rounded-xl bg-white border border-slate-200 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none transition"
           />
         </div>
 
         <p
           v-if="store.errorMessage"
-          class="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2"
+          class="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5"
         >
           {{ store.errorMessage }}
         </p>
@@ -94,28 +108,29 @@ async function handleSubmit(): Promise<void> {
         <button
           type="submit"
           :disabled="store.isBusy"
-          class="w-full rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold py-2 text-sm transition cursor-pointer"
+          class="h-10 w-full rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium text-sm shadow-xs inline-flex items-center justify-center gap-2 transition cursor-pointer"
         >
-          {{ mode === "login" ? "进入工作台" : "创建账号并进入" }}
+          <Loader2 v-if="store.isBusy" class="w-4 h-4 animate-spin" />
+          <span>{{ mode === "login" ? "进入工作台" : "创建账号并进入" }}</span>
         </button>
       </form>
 
       <div class="relative my-6">
         <div class="absolute inset-0 flex items-center">
-          <div class="w-full border-t border-slate-800"></div>
+          <div class="w-full border-t border-slate-200"></div>
         </div>
         <div class="relative flex justify-center text-xs">
-          <span class="bg-slate-900 px-2 text-slate-500">或免后端快速预览</span>
+          <span class="bg-white px-3 text-slate-400">或免后端快速预览</span>
         </div>
       </div>
 
       <button
         type="button"
-        class="w-full flex items-center justify-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 py-2 text-xs font-medium transition cursor-pointer"
+        class="h-10 w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 text-slate-700 text-xs font-medium transition cursor-pointer"
         @click="store.enterDemoMode()"
       >
-        <Sparkles class="w-4 h-4" />
-        开启离线演示工作台 (?demo)
+        <Sparkles class="w-4 h-4 text-indigo-600" />
+        <span>体验离线演示工作台</span>
       </button>
     </div>
   </div>

@@ -113,6 +113,9 @@ class StubContainer:
     async def get_task(self, task_id: str, *, user_id: int) -> AnalysisTaskRecord:
         return self.task
 
+    async def delete_task(self, task_id: str, *, user_id: int) -> None:
+        return None
+
     async def stream_task_events(
         self, task_id: str, *, user_id: int
     ) -> AsyncIterator[dict[str, Any]]:
@@ -204,3 +207,6 @@ async def test_fastapi_cookie_auth_dataset_task_sse_and_admin_flow() -> None:
         dlq_replay = await client.post("/api/v1/admin/failed-tasks/7/replay")
         assert dlq_replay.status_code == 200
         assert dlq_replay.json()["status"] == "replayed"
+
+        del_task = await client.delete("/api/v1/tasks/task-001")
+        assert del_task.status_code == 204

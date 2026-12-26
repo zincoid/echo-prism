@@ -8,7 +8,7 @@ export function renderGroundedMarkdown(rawText: string): string {
   const withBadges = html.replace(
     CITATION_REGEX,
     (_match, eid: string) =>
-      `<button type="button" data-evidence-id="${eid}" class="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded text-xs font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/30 transition cursor-pointer">[${eid}]</button>`
+      `<button type="button" data-evidence-id="${eid}" class="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100 hover:border-indigo-300 transition align-baseline cursor-pointer leading-none">${eid}</button>`
   );
 
   return DOMPurify.sanitize(withBadges, {
